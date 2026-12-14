@@ -707,6 +707,35 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
     });
   }
 
+  function getRepCalls(repName, days){
+    var cutoff = days ? (Date.now() - days*86400000) : null;
+    var out = [];
+    DATA.partners.forEach(function(p){
+      (p.activity||[]).forEach(function(a){
+        if(a.action==='call' && a.who===repName && (!cutoff || new Date(a.ts).getTime()>=cutoff)){
+          out.push({ts:a.ts, org:p.org_name, partnerId:p.id, detail:a.detail, contacts:a.contacts||[]});
+        }
+      });
+    });
+    out.sort(function(x,y){ return new Date(y.ts)-new Date(x.ts); });
+    return out;
+  }
+
+  function openRepCallsModal(repName, days){
+    var calls = getRepCalls(repName, days);
+    var listHtml = calls.length ? calls.map(function(c){
+      var withWho = c.contacts.length ? ' <span class="muted">(with '+esc(c.contacts.join(', '))+')</span>' : '';
+      var noteBit = c.detail ? ' — '+esc(c.detail) : ' — <span class="muted">No notes entered</span>';
+      return '<div class="activity-item"><div class="activity-dot"></div><div><div><strong>'+esc(c.org)+'</strong>'+withWho+noteBit+'</div><div class="activity-meta">'+fmtDateTime(c.ts)+'</div></div></div>';
+    }).join('') : '<p class="empty-note">No calls logged by '+esc(repName)+' in this period.</p>';
+
+    openModal({
+      title: 'Calls logged by '+repName+(days?' (last '+days+' days)':''),
+      body: '<div style="max-height:420px;overflow-y:auto;">'+listHtml+'</div>',
+      actions: [{label:'Close', onClick:closeModal}]
+    });
+  }
+
   // ---------- CSV import ----------
   var pendingImportRows = null;
 
@@ -1162,6 +1191,22 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
       return '<div class="barlist-row"><div class="barlist-name"><span class="swatch" style="background:#0A9494;"></span>'+esc(n)+'</div><div class="barlist-track"><div class="barlist-fill" style="width:'+(pct||4)+'%;background:#0A9494;"></div></div><div class="barlist-val tabular">'+c+'</div></div>';
     }).join('') : '<p class="empty-note">No team activity yet.</p>';
 
+    var callCounts = {};
+    DATA.partners.forEach(function(p){
+      (p.activity||[]).forEach(function(a){
+        if(a.action==='call' && new Date(a.ts).getTime()>=cutoff){ callCounts[a.who] = (callCounts[a.who]||0)+1; }
+      });
+    });
+    var callEntries = Object.keys(callCounts).filter(function(n){ return callCounts[n]>0; }).sort(function(a,b){ return callCounts[b]-callCounts[a]; });
+    var maxCalls = Math.max.apply(null, callEntries.map(function(n){return callCounts[n];}).concat([1]));
+    var callsHtml = callEntries.length ? callEntries.map(function(n){
+      var c = callCounts[n]; var pct = Math.round(c/maxCalls*100);
+      return '<div class="barlist-row" data-rep-calls="'+esc(n)+'" style="cursor:pointer;" title="Click to see the notes from these calls">'+
+        '<div class="barlist-name"><span class="swatch" style="background:#2F7A4F;"></span>'+esc(n)+'</div>'+
+        '<div class="barlist-track"><div class="barlist-fill" style="width:'+(pct||4)+'%;background:#2F7A4F;"></div></div>'+
+        '<div class="barlist-val tabular">'+c+'</div></div>';
+    }).join('') : '<p class="empty-note">No calls logged in the last 30 days.</p>';
+
     var months = [], counts = [];
     for(var i=5;i>=0;i--){
       var dt = new Date(); dt.setDate(1); dt.setMonth(dt.getMonth()-i);
@@ -1202,6 +1247,7 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
         '<div class="card"><h3>Partners by type</h3><div class="barlist">'+typeHtml+'</div></div>'+
         '<div class="card"><h3>Interest by service line</h3><div class="barlist">'+svcHtml+'</div></div>'+
         '<div class="card"><h3>Team activity <span class="n">(30 days)</span></h3><div class="barlist">'+teamHtml+'</div></div>'+
+        '<div class="card"><h3>Calls Logged by Rep <span class="n">(30 days — click a rep for notes)</span></h3><div class="barlist">'+callsHtml+'</div></div>'+
         '<div class="card"><h3>Partners added <span class="n">(6 months)</span></h3>'+sparkSvg+'</div>'+
         '<div class="card"><h3>Referrals over time <span class="n">(6 months)</span></h3>'+refSparkSvg+'</div>'+
       '</div>';
@@ -1540,6 +1586,12 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
     if(currentView==='myday'){
       document.querySelectorAll('[data-myday-view]').forEach(function(b){ b.addEventListener('click', function(){ openPartnerForm(b.getAttribute('data-myday-view')); }); });
       document.querySelectorAll('[data-myday-call]').forEach(function(b){ b.addEventListener('click', function(){ openLogCallModal(b.getAttribute('data-myday-call')); }); });
+    }
+
+    if(currentView==='dashboard'){
+      document.querySelectorAll('[data-rep-calls]').forEach(function(row){
+        row.addEventListener('click', function(){ openRepCallsModal(row.getAttribute('data-rep-calls'), 30); });
+      });
     }
 
     if(currentView==='map'){
