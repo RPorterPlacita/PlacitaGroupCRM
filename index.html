@@ -376,6 +376,7 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
   var sortCol = 'org_name', sortDir = 1;
   var userMenuOpen = false;
   var mapFilter = { assignedTo:null };
+  var myDayRepId = null; // null = viewing your own day; owners/managers can switch to a teammate's
   var leafletMap = null;
   var geocodeCancelRequested = false;
 
@@ -396,6 +397,39 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
     var d = new Date(iso);
     if(isNaN(d.getTime())) return iso;
     return d.toLocaleDateString(undefined,{month:'short',day:'numeric'})+' · '+d.toLocaleTimeString(undefined,{hour:'numeric',minute:'2-digit'});
+  }
+  function fmtTime12(hhmm){
+    if(!hhmm) return '';
+    var parts = String(hhmm).split(':'); var h = parseInt(parts[0],10); var m = parts[1]||'00';
+    if(isNaN(h)) return '';
+    var ampm = h>=12 ? 'PM' : 'AM'; var h12 = h%12; if(h12===0) h12=12;
+    return h12+':'+m+' '+ampm;
+  }
+  function followUpWhenLabel(p){
+    var d = fmtDate(p.next_follow_up);
+    if(p.next_follow_up && p.next_follow_up_time) return d+' at '+fmtTime12(p.next_follow_up_time);
+    return d;
+  }
+  function googleCalendarLink(title, details, dateIso, timeStr){
+    if(!dateIso) return null;
+    function pad(n){ return String(n).length<2 ? '0'+n : String(n); }
+    var startStr, endStr;
+    if(timeStr){
+      var start = new Date(dateIso+'T'+timeStr+':00');
+      if(isNaN(start.getTime())) return null;
+      var end = new Date(start.getTime()+30*60000);
+      var fmt = function(d){ return d.getFullYear()+pad(d.getMonth()+1)+pad(d.getDate())+'T'+pad(d.getHours())+pad(d.getMinutes())+'00'; };
+      startStr = fmt(start); endStr = fmt(end);
+    } else {
+      var sd = new Date(dateIso+'T00:00:00');
+      var ed = new Date(sd.getTime()+86400000);
+      var fmtDay = function(d){ return d.getFullYear()+pad(d.getMonth()+1)+pad(d.getDate()); };
+      startStr = fmtDay(sd); endStr = fmtDay(ed);
+    }
+    return 'https://calendar.google.com/calendar/render?action=TEMPLATE'
+      +'&text='+encodeURIComponent(title)
+      +'&dates='+startStr+'/'+endStr
+      +(details?'&details='+encodeURIComponent(details):'');
   }
   function daysUntil(iso){
     if(!iso) return null;
@@ -428,6 +462,8 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
     toast._t = setTimeout(function(){ t.classList.remove('show'); }, 3000);
   }
   function isOwner(){ return profile && profile.role==='owner'; }
+  function isManager(){ return profile && profile.role==='manager'; }
+  function canSeeAllReps(){ return isOwner() || isManager(); }
 
   var authMode = 'signin';
   function renderAuth(err){
@@ -530,8 +566,11 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
     var row = {
       org_name:data.orgName, type:data.type, service_lines:data.serviceLines,
       address:data.address, city:data.city, zip:data.zip, contacts:data.contacts||[],
-      visit_frequency:data.visitFrequency||'', assigned_to:data.assignedTo||null, assigned_to_name:data.assignedToName||'', assigned_to_2:data.assignedTo2||null, assigned_to_2_name:data.assignedTo2Name||'', special_notes:data.specialNotes||'',
-      stage:data.stage, priority:data.priority, next_follow_up:data.nextFollowUp||null,
+      visit_frequency:data.visitFrequency||'', assigned_rep_ids:data.assignedRepIds||[],
+      assigned_to:(data.assignedRepIds&&data.assignedRepIds[0])||null, assigned_to_name:(data.assignedRepNames&&data.assignedRepNames[0])||'',
+      assigned_to_2:(data.assignedRepIds&&data.assignedRepIds[1])||null, assigned_to_2_name:(data.assignedRepNames&&data.assignedRepNames[1])||'',
+      special_notes:data.specialNotes||'',
+      stage:data.stage, priority:data.priority, next_follow_up:data.nextFollowUp||null, next_follow_up_time:data.nextFollowUpTime||'',
       activity: logActivityLocal([], 'created', 'Added to the CRM'),
       added_by: session.user.id, added_by_name: profile.name,
       updated_by: session.user.id, updated_by_name: profile.name
@@ -551,8 +590,11 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
     var row = Object.assign({}, {
       org_name:patch.orgName, type:patch.type, service_lines:patch.serviceLines,
       address:patch.address, city:patch.city, zip:patch.zip, contacts:patch.contacts||[],
-      visit_frequency:patch.visitFrequency||'', assigned_to:patch.assignedTo||null, assigned_to_name:patch.assignedToName||'', assigned_to_2:patch.assignedTo2||null, assigned_to_2_name:patch.assignedTo2Name||'', special_notes:patch.specialNotes||'',
-      stage:patch.stage, priority:patch.priority, next_follow_up:patch.nextFollowUp||null
+      visit_frequency:patch.visitFrequency||'', assigned_rep_ids:patch.assignedRepIds||[],
+      assigned_to:(patch.assignedRepIds&&patch.assignedRepIds[0])||null, assigned_to_name:(patch.assignedRepNames&&patch.assignedRepNames[0])||'',
+      assigned_to_2:(patch.assignedRepIds&&patch.assignedRepIds[1])||null, assigned_to_2_name:(patch.assignedRepNames&&patch.assignedRepNames[1])||'',
+      special_notes:patch.specialNotes||'',
+      stage:patch.stage, priority:patch.priority, next_follow_up:patch.nextFollowUp||null, next_follow_up_time:patch.nextFollowUpTime||''
     }, { activity:activity, updated_by:session.user.id, updated_by_name:profile.name, updated_at:nowIso() });
     var res = await sbClient.from('partners').update(row).eq('id', id).select().single();
     if(res.error){ toast('Couldn’t save: '+res.error.message, true); return; }
@@ -571,8 +613,14 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
     if(!text.trim()) return;
     await addActivityEntry(id, 'note', text.trim());
   }
-  async function logCall(id, text, contactNames){
-    await addActivityEntry(id, 'call', text.trim(), {contacts: contactNames||[]});
+  async function logCall(id, text, contactNames, extra){
+    await addActivityEntry(id, 'call', (text||'').trim(), Object.assign({contacts: contactNames||[]}, extra||{}));
+  }
+  async function setFollowUp(id, dateIso, timeStr){
+    var p = getPartner(id); if(!p) return;
+    var res = await sbClient.from('partners').update({next_follow_up:dateIso||null, next_follow_up_time:timeStr||'', updated_by:session.user.id, updated_by_name:profile.name, updated_at:nowIso()}).eq('id', id).select().single();
+    if(res.error){ toast('Couldn’t save follow-up: '+res.error.message, true); return; }
+    Object.assign(p, res.data);
   }
   async function logReferral(id, entry){
     var p = getPartner(id); if(!p) return;
@@ -638,14 +686,27 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
 
   function getPartner(id){ for(var i=0;i<DATA.partners.length;i++){ if(DATA.partners[i].id===id) return DATA.partners[i]; } return null; }
 
-  function partnerRepIds(p){ return [p.assigned_to, p.assigned_to_2].filter(Boolean); }
+  function partnerRepIds(p){
+    if(p.assigned_rep_ids && p.assigned_rep_ids.length) return p.assigned_rep_ids.slice();
+    return [p.assigned_to, p.assigned_to_2].filter(Boolean);
+  }
   function partnerHasRep(p, repId){ return !!repId && partnerRepIds(p).indexOf(repId)>-1; }
   function partnerRepNames(p){
-    var names = [p.assigned_to_name, p.assigned_to_2_name].filter(Boolean);
+    var ids = partnerRepIds(p);
+    var names = ids.map(function(id){ var t = DATA.team.filter(function(x){ return x.id===id; })[0]; return t ? t.name : null; }).filter(Boolean);
+    if(!names.length){
+      // fall back to names stored directly on older records (in case the matching team member no longer loads)
+      names = [p.assigned_to_name, p.assigned_to_2_name].filter(Boolean);
+    }
     var uniq = []; names.forEach(function(n){ if(uniq.indexOf(n)===-1) uniq.push(n); });
     return uniq;
   }
-  function assignedRepDisplay(p){ var names = partnerRepNames(p); return names.length ? names.join(' & ') : 'Unassigned'; }
+  function joinNames(names){
+    if(!names.length) return '';
+    if(names.length===1) return names[0];
+    return names.slice(0,-1).join(', ')+' & '+names[names.length-1];
+  }
+  function assignedRepDisplay(p){ var names = partnerRepNames(p); return names.length ? joinNames(names) : 'Unassigned'; }
 
   async function deletePartnerConfirmed(id){
     var res = await sbClient.from('partners').delete().eq('id', id);
@@ -698,30 +759,94 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
 
   function contactLabel(c, idx){ return c.name || c.title || c.phone || ('Contact '+(idx+1)); }
 
+  function nowForDateTimeLocal(){
+    var d = new Date();
+    d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
+    d.setSeconds(0,0);
+    return d.toISOString().slice(0,16);
+  }
+
   function openLogCallModal(partnerId, prefillText){
     var p = getPartner(partnerId); if(!p) return;
-    var contacts = p.contacts||[];
-    var contactsHtml = contacts.length ?
-      '<p class="muted" style="margin:0 0 8px;font-size:12.5px;">Who did you speak with? (optional — tap any that apply)</p>'+
-      '<div class="chips-select" id="call-contacts-select">'+contacts.map(function(c,i){ return '<button type="button" class="chip-toggle" data-call-contact="'+esc(contactLabel(c,i))+'">'+esc(contactLabel(c,i))+'</button>'; }).join('')+'</div>' :
-      '<p class="empty-note">No contacts on file yet for this location.</p>';
+
+    function contactsBlockHtml(){
+      var contacts = p.contacts||[];
+      return contacts.length ?
+        '<div class="chips-select" id="call-contacts-select">'+contacts.map(function(c,i){ return '<button type="button" class="chip-toggle" data-call-contact="'+esc(contactLabel(c,i))+'">'+esc(contactLabel(c,i))+'</button>'; }).join('')+'</div>' :
+        '<p class="empty-note">No contacts on file yet for this location.</p>';
+    }
+
+    function wireContactChips(){
+      document.querySelectorAll('[data-call-contact]').forEach(function(btn){
+        btn.addEventListener('click', function(){ btn.classList.toggle('on'); });
+      });
+    }
+
+    var body = ''+
+      '<div class="field"><label>Call date &amp; time</label><input type="datetime-local" id="call-modal-dt" value="'+nowForDateTimeLocal()+'"/></div>'+
+      '<p class="muted" style="margin:10px 0 8px;font-size:12.5px;">Who did you speak with? (optional — tap any that apply)</p>'+
+      '<div id="call-contacts-wrap">'+contactsBlockHtml()+'</div>'+
+      '<button type="button" class="btn btn-sm btn-ghost" id="call-add-contact-btn" style="margin-top:8px;">'+ICONS.plus+' Add a contact</button>'+
+      '<div id="call-new-contact-row" style="display:none;margin-top:8px;padding:10px;border:1px solid var(--line);border-radius:10px;">'+
+        '<div class="field-row"><div class="field"><label>Name</label><input id="call-new-contact-name"/></div><div class="field"><label>Title</label><input id="call-new-contact-title"/></div></div>'+
+        '<div style="display:flex;gap:8px;"><button type="button" class="btn btn-sm btn-primary" id="call-save-contact-btn">Save contact</button><button type="button" class="btn btn-sm btn-ghost" id="call-cancel-contact-btn">Cancel</button></div>'+
+      '</div>'+
+      '<div class="field" style="margin-top:14px;"><label>Invited them to learn about…</label><textarea id="call-modal-note" rows="3" placeholder="What was discussed…">'+esc(prefillText||'')+'</textarea></div>'+
+      '<div class="field"><label>Next steps — how will you follow up?</label><textarea id="call-modal-next-steps" rows="2" placeholder="e.g. send a flyer, schedule a lunch-and-learn…"></textarea></div>'+
+      '<div class="divider"></div>'+
+      '<div class="field-row"><div class="field"><label>Book a meeting — follow-up due</label><input type="date" id="call-modal-followup-date" value="'+esc(p.next_follow_up||'')+'"/></div><div class="field"><label>Time <span class="muted" style="font-weight:400;text-transform:none;letter-spacing:0;">(optional)</span></label><input type="time" id="call-modal-followup-time" value="'+esc(p.next_follow_up_time||'')+'"/></div></div>'+
+      '<label style="display:flex;align-items:center;gap:8px;font-size:12.5px;margin-top:2px;"><input type="checkbox" id="call-modal-add-gcal"/> Also add this to the team Google Calendar</label>';
+
     openModal({
       title: 'Log a call — '+p.org_name,
-      body: contactsHtml+
-        '<div class="field" style="margin-top:14px;"><label>Notes (optional)</label><textarea id="call-modal-note" rows="3" placeholder="What was discussed…">'+esc(prefillText||'')+'</textarea></div>',
+      wide: true,
+      body: body,
       actions: [
         {label:'Log call', primary:true, onClick: async function(){
           var selected = Array.prototype.slice.call(document.querySelectorAll('[data-call-contact].on')).map(function(b){ return b.getAttribute('data-call-contact'); });
           var note = document.getElementById('call-modal-note').value;
+          var nextSteps = document.getElementById('call-modal-next-steps').value.trim();
+          var dtVal = document.getElementById('call-modal-dt').value;
+          var followDate = document.getElementById('call-modal-followup-date').value;
+          var followTime = document.getElementById('call-modal-followup-time').value;
+          var addGcal = document.getElementById('call-modal-add-gcal').checked;
+          var ts = dtVal ? new Date(dtVal).toISOString() : nowIso();
           closeModal();
-          await logCall(partnerId, note, selected);
+          await logCall(partnerId, note, selected, {ts:ts, next_steps:nextSteps});
+          if(followDate){ await setFollowUp(partnerId, followDate, followTime); }
+          if(addGcal && followDate){
+            var link = googleCalendarLink('Follow up — '+p.org_name, nextSteps||note||'', followDate, followTime);
+            if(link) window.open(link, '_blank');
+          }
           toast('Call logged'); render();
         }},
         {label:'Cancel', onClick:closeModal}
       ]
     });
-    document.querySelectorAll('[data-call-contact]').forEach(function(btn){
-      btn.addEventListener('click', function(){ btn.classList.toggle('on'); });
+
+    wireContactChips();
+    document.getElementById('call-add-contact-btn').addEventListener('click', function(){
+      document.getElementById('call-new-contact-row').style.display = '';
+      document.getElementById('call-add-contact-btn').style.display = 'none';
+      var nameInput = document.getElementById('call-new-contact-name'); if(nameInput) nameInput.focus();
+    });
+    document.getElementById('call-cancel-contact-btn').addEventListener('click', function(){
+      document.getElementById('call-new-contact-row').style.display = 'none';
+      document.getElementById('call-add-contact-btn').style.display = '';
+    });
+    document.getElementById('call-save-contact-btn').addEventListener('click', async function(){
+      var name = document.getElementById('call-new-contact-name').value.trim();
+      var title = document.getElementById('call-new-contact-title').value.trim();
+      if(!name && !title){ toast('Enter at least a name', true); return; }
+      var updatedContacts = (p.contacts||[]).concat([{name:name, title:title, phone:'', email:'', notes:''}]);
+      var res = await sbClient.from('partners').update({contacts:updatedContacts, updated_by:session.user.id, updated_by_name:profile.name, updated_at:nowIso()}).eq('id', partnerId).select().single();
+      if(res.error){ toast('Couldn’t save contact: '+res.error.message, true); return; }
+      Object.assign(p, res.data);
+      document.getElementById('call-contacts-wrap').innerHTML = contactsBlockHtml();
+      wireContactChips();
+      document.getElementById('call-new-contact-row').style.display = 'none';
+      document.getElementById('call-add-contact-btn').style.display = '';
+      toast('Contact added');
     });
   }
 
@@ -737,6 +862,42 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
     });
     out.sort(function(x,y){ return new Date(y.ts)-new Date(x.ts); });
     return out;
+  }
+
+  function openPartnerPickerModal(onPick, title){
+    function listHtml(filter){
+      var f = (filter||'').toLowerCase().trim();
+      var matches = DATA.partners.filter(function(p){ return !f || (p.org_name||'').toLowerCase().indexOf(f)>-1 || (p.city||'').toLowerCase().indexOf(f)>-1; })
+        .slice().sort(function(a,b){ return (a.org_name||'').localeCompare(b.org_name||''); }).slice(0,60);
+      return matches.length ? matches.map(function(p){
+        return '<div class="followup-row" data-pick-partner="'+esc(p.id)+'" style="cursor:pointer;">'+
+          '<div><div class="followup-org">'+esc(p.org_name)+'</div><div class="followup-when">'+esc(p.city||'')+'</div></div>'+
+        '</div>';
+      }).join('') : '<p class="empty-note">No matches.</p>';
+    }
+    function wireRows(){
+      document.querySelectorAll('[data-pick-partner]').forEach(function(row){
+        row.addEventListener('click', function(){
+          var id = row.getAttribute('data-pick-partner');
+          closeModal();
+          onPick(id);
+        });
+      });
+    }
+    openModal({
+      title: title || 'Choose a referral source',
+      wide: true,
+      body: '<div class="field"><input type="text" id="partner-pick-search" placeholder="Search referral sources by name or city…"/></div>'+
+        '<div class="modal-scroll" id="partner-pick-list" style="max-height:360px;overflow-y:auto;margin-top:8px;">'+listHtml('')+'</div>',
+      actions: [{label:'Cancel', onClick: closeModal}]
+    });
+    wireRows();
+    var searchInput = document.getElementById('partner-pick-search');
+    searchInput.focus();
+    searchInput.addEventListener('input', function(){
+      document.getElementById('partner-pick-list').innerHTML = listHtml(searchInput.value);
+      wireRows();
+    });
   }
 
   function openPartnerListModal(title, partners){
@@ -779,7 +940,7 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
       var d = daysUntil(p.next_follow_up);
       var lbl = d<0 ? Math.abs(d)+'d overdue' : (d===0?'Today':d+'d away');
       var cls = d<0?'critical':(d<=2?'warn':'neutral');
-      return dueRow(p, lbl, cls, fmtDate(p.next_follow_up));
+      return dueRow(p, lbl, cls, followUpWhenLabel(p));
     }).join('') : '<p class="empty-note">No follow-ups due in the next week.</p>';
 
     var callsHtml = calls.length ? calls.map(function(c){
@@ -988,14 +1149,17 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
   function renderSlideOver(){
     var p = activePartnerId ? getPartner(activePartnerId) : null;
     var isNew = !p;
-    var d = p || {org_name:'',type:'hospital',service_lines:[],city:'',address:'',zip:'',contacts:[],stage:'Prospect',priority:'',next_follow_up:'',visit_frequency:'',assigned_to:'',assigned_to_name:'',assigned_to_2:'',assigned_to_2_name:'',special_notes:'',activity:[],referrals:[]};
+    var d = p || {org_name:'',type:'hospital',service_lines:[],city:'',address:'',zip:'',contacts:[],stage:'Prospect',priority:'',next_follow_up:'',visit_frequency:'',assigned_rep_ids:[],special_notes:'',activity:[],referrals:[]};
+    var currentRepIds = partnerRepIds(d);
 
     var typeOptions = PARTNER_TYPES.map(function(t){ return '<option value="'+t.key+'"'+(d.type===t.key?' selected':'')+'>'+esc(t.label)+'</option>'; }).join('');
     var stageOptions = STAGES.map(function(s){ return '<option value="'+esc(s.key)+'"'+(d.stage===s.key?' selected':'')+'>'+esc(s.key)+'</option>'; }).join('');
     var prioOptions = '<option value="">None</option>'+PRIORITIES.map(function(pr){ return '<option value="'+pr+'"'+(d.priority===pr?' selected':'')+'>'+pr+'</option>'; }).join('');
     var visitFreqOptions = '<option value="">Not set</option>'+VISIT_FREQUENCIES.map(function(f){ return '<option value="'+f+'"'+(d.visit_frequency===f?' selected':'')+'>'+f+'</option>'; }).join('');
-    var assignedOptions = '<option value="">None assigned</option>'+DATA.team.map(function(t){ return '<option value="'+t.id+'"'+(d.assigned_to===t.id?' selected':'')+'>'+esc(t.name)+'</option>'; }).join('');
-    var assignedOptions2 = '<option value="">None</option>'+DATA.team.map(function(t){ return '<option value="'+t.id+'"'+(d.assigned_to_2===t.id?' selected':'')+'>'+esc(t.name)+'</option>'; }).join('');
+    var assignedChipsHtml = DATA.team.length ? DATA.team.map(function(t){
+      var on = currentRepIds.indexOf(t.id)>-1;
+      return '<button type="button" class="chip-toggle'+(on?' on':'')+'" data-assign-chip="'+t.id+'">'+esc(t.name)+'</button>';
+    }).join('') : '<p class="empty-note">No team members yet.</p>';
     var lastCall = lastCallAt(d);
     var overdueDays = isNew ? null : visitOverdueDays(d);
     var visitStatusNote = !d.visit_frequency ? '' :
@@ -1009,7 +1173,8 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
     var activityHtml = (d.activity||[]).length ? d.activity.map(function(a){
       var label = a.action==='created'?'Created':a.action==='stage'?'Stage changed':a.action==='note'?'Note':a.action==='call'?'Call logged':'Edited';
       var withWho = (a.action==='call' && a.contacts && a.contacts.length) ? ' <span class="muted">(with '+esc(a.contacts.join(', '))+')</span>' : '';
-      return '<div class="activity-item"><div class="activity-dot"></div><div><div><strong>'+esc(label)+'</strong>'+withWho+(a.detail?' — '+esc(a.detail):'')+'</div><div class="activity-meta">'+esc(a.who)+' · '+fmtDateTime(a.ts)+'</div></div></div>';
+      var nextStepsBit = (a.action==='call' && a.next_steps) ? '<div style="margin-top:2px;">Next: '+esc(a.next_steps)+'</div>' : '';
+      return '<div class="activity-item"><div class="activity-dot"></div><div><div><strong>'+esc(label)+'</strong>'+withWho+(a.detail?' — '+esc(a.detail):'')+'</div>'+nextStepsBit+'<div class="activity-meta">'+esc(a.who)+' · '+fmtDateTime(a.ts)+'</div></div></div>';
     }).join('') : '<p class="empty-note">No activity yet.</p>';
 
     var referrals = d.referrals||[];
@@ -1035,13 +1200,10 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
         '</div>'+
         '<div class="field-row">'+
           '<div class="field"><label>Priority</label><select id="f-priority">'+prioOptions+'</select></div>'+
-          '<div class="field"><label>Next follow-up</label><input type="date" id="f-nextFollowUp" value="'+esc(d.next_follow_up||'')+'"/></div>'+
+          '<div class="field"><label>Next follow-up</label><div style="display:flex;gap:6px;"><input type="date" id="f-nextFollowUp" value="'+esc(d.next_follow_up||'')+'" style="flex:1;"/><input type="time" id="f-nextFollowUpTime" value="'+esc(d.next_follow_up_time||'')+'" style="width:92px;"/></div></div>'+
         '</div>'+
-        '<div class="field-row">'+
-          '<div class="field"><label>Visit frequency</label><select id="f-visit-freq">'+visitFreqOptions+'</select>'+(visitStatusNote?'<div class="muted" style="font-size:11.5px;margin-top:4px;">'+visitStatusNote+'</div>':'')+'</div>'+
-          '<div class="field"><label>Assigned rep</label><select id="f-assigned">'+assignedOptions+'</select></div>'+
-        '</div>'+
-        '<div class="field"><label>Second assigned rep <span class="muted" style="font-weight:400;text-transform:none;letter-spacing:0;">(optional)</span></label><select id="f-assigned-2">'+assignedOptions2+'</select></div>'+
+        '<div class="field"><label>Visit frequency</label><select id="f-visit-freq">'+visitFreqOptions+'</select>'+(visitStatusNote?'<div class="muted" style="font-size:11.5px;margin-top:4px;">'+visitStatusNote+'</div>':'')+'</div>'+
+        '<div class="field"><label>Assigned reps <span class="muted" style="font-weight:400;text-transform:none;letter-spacing:0;">(tap any that apply)</span></label><div class="chips-select" id="assign-chips-select">'+assignedChipsHtml+'</div></div>'+
         '<div class="field"><label>Special notes</label><textarea id="f-special-notes" rows="2" placeholder="e.g. hours of operation, parking, front desk procedures…">'+esc(d.special_notes||'')+'</textarea></div>'+
         '<div class="divider"></div>'+
         '<label style="display:block; font-size:11px; font-weight:700; text-transform:uppercase; letter-spacing:0.05em; color:var(--ink-faint); margin-bottom:8px;">Contacts at this location</label>'+
@@ -1113,18 +1275,17 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
         orgName: document.getElementById('f-orgName').value.trim(),
         type: document.getElementById('f-type').value,
         stage: document.getElementById('f-stage').value,
-        serviceLines: Array.prototype.slice.call(document.querySelectorAll('.chip-toggle.on')).map(function(b){ return b.getAttribute('data-svc'); }),
+        serviceLines: Array.prototype.slice.call(document.querySelectorAll('[data-svc].on')).map(function(b){ return b.getAttribute('data-svc'); }),
         address: document.getElementById('f-address').value.trim(),
         city: document.getElementById('f-city').value.trim(),
         zip: document.getElementById('f-zip').value.trim(),
         priority: document.getElementById('f-priority').value,
         nextFollowUp: document.getElementById('f-nextFollowUp').value,
+        nextFollowUpTime: document.getElementById('f-nextFollowUpTime').value,
         visitFrequency: document.getElementById('f-visit-freq').value,
         specialNotes: document.getElementById('f-special-notes').value.trim(),
-        assignedTo: document.getElementById('f-assigned').value || null,
-        assignedToName: (function(){ var v=document.getElementById('f-assigned').value; if(!v) return ''; var t=DATA.team.filter(function(x){return x.id===v;})[0]; return t?t.name:''; })(),
-        assignedTo2: document.getElementById('f-assigned-2').value || null,
-        assignedTo2Name: (function(){ var v=document.getElementById('f-assigned-2').value; if(!v) return ''; var t=DATA.team.filter(function(x){return x.id===v;})[0]; return t?t.name:''; })(),
+        assignedRepIds: Array.prototype.slice.call(document.querySelectorAll('[data-assign-chip].on')).map(function(b){ return b.getAttribute('data-assign-chip'); }),
+        assignedRepNames: Array.prototype.slice.call(document.querySelectorAll('[data-assign-chip].on')).map(function(b){ var t=DATA.team.filter(function(x){return x.id===b.getAttribute('data-assign-chip');})[0]; return t?t.name:''; }).filter(Boolean),
         contacts: Array.prototype.slice.call(document.querySelectorAll('[data-contact-row]')).map(function(row){
           return {
             name: row.querySelector('[data-c-name]').value.trim(),
@@ -1228,7 +1389,7 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
       var d = daysUntil(p.next_follow_up);
       var pillClass = d<0?'critical':(d<=7?'warn':'neutral');
       var label = d<0? Math.abs(d)+'d overdue' : d===0? 'Today' : d+'d away';
-      return '<div class="followup-row"><div><div class="followup-org">'+esc(p.org_name)+'</div><div class="followup-when">'+fmtDate(p.next_follow_up)+'</div></div><span class="pill '+pillClass+'">'+label+'</span></div>';
+      return '<div class="followup-row"><div><div class="followup-org">'+esc(p.org_name)+'</div><div class="followup-when">'+followUpWhenLabel(p)+'</div></div><span class="pill '+pillClass+'">'+label+'</span></div>';
     }).join('') : '<p class="empty-note">No follow-ups scheduled yet.</p>';
 
     var visitOverdueList = DATA.partners.filter(function(p){ var vo=visitOverdueDays(p); return vo!==null && vo>0; })
@@ -1306,6 +1467,7 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
     var refSparkSvg = renderSparkline(refCounts, refMonths);
 
     return ''+
+      '<div style="margin-bottom:16px;"><button class="btn btn-primary" id="dash-log-call-btn" style="font-size:14px;padding:12px 20px;">'+ICONS.plus+' Log a call</button></div>'+
       '<div class="grid kpi-row">'+
         kpiCard('Total Partners', k.total, 'across all stages', ICONS.partners)+
         kpiCard('Active Partners', k.active, 'sending referrals', '<svg class="icon" viewBox="0 0 24 24"><path d="m5 13 4 4L19 7"/></svg>')+
@@ -1316,9 +1478,9 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
       '</div>'+
       '<div class="grid panels">'+
         '<div class="card"><h3>Pipeline funnel</h3><div class="funnel">'+funnelHtml+'</div></div>'+
-        '<div class="card"><h3>Follow-ups due</h3><div class="followup-list">'+followupHtml+'</div></div>'+
-        '<div class="card"><h3>Visit check-ins overdue</h3><div class="followup-list">'+visitOverdueHtml+'</div></div>'+
         '<div class="card"><h3>Referrals by service line</h3><div class="barlist">'+refSvcHtml+'</div></div>'+
+        '<div class="card"><h3>Visit check-ins overdue</h3><div class="followup-list">'+visitOverdueHtml+'</div></div>'+
+        '<div class="card"><h3>Follow-ups due</h3><div class="followup-list">'+followupHtml+'</div></div>'+
         '<div class="card"><h3>Top referral sources</h3><div class="barlist">'+refSourceHtml+'</div></div>'+
         '<div class="card"><h3>Partners by assigned rep</h3><div class="barlist">'+assignedHtml+'</div></div>'+
         '<div class="card"><h3>Partners by type</h3><div class="barlist">'+typeHtml+'</div></div>'+
@@ -1353,18 +1515,28 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
 
   function renderMyDayView(){
     var myId = session && session.user.id;
-    var due = getRepDueItems(myId);
+    var canSwitch = canSeeAllReps();
+    var viewingId = canSwitch && myDayRepId ? myDayRepId : myId;
+    var viewingSelf = viewingId===myId;
+    var viewingTeammate = DATA.team.filter(function(t){ return t.id===viewingId; })[0];
+    var due = getRepDueItems(viewingId);
     var mine = due.mine, visitDue = due.visitDue, followDue = due.followDue;
+
+    var switcherHtml = '';
+    if(canSwitch){
+      var repOptions = DATA.team.map(function(t){ return '<option value="'+t.id+'"'+(viewingId===t.id?' selected':'')+'>'+esc(t.id===myId?(t.name+' (you)'):t.name)+'</option>'; }).join('');
+      switcherHtml = '<div class="table-toolbar" style="margin-bottom:12px;"><label class="muted" style="font-size:12.5px;">Viewing day for</label><select id="myday-rep-select">'+repOptions+'</select></div>';
+    }
 
     var kpis = ''+
       '<div class="grid kpi-row">'+
-        kpiCard('Assigned To You', mine.length, 'referral partner'+(mine.length===1?'':'s'), ICONS.partners)+
+        kpiCard(viewingSelf?'Assigned To You':'Assigned To '+(viewingTeammate?viewingTeammate.name:'Rep'), mine.length, 'referral partner'+(mine.length===1?'':'s'), ICONS.partners)+
         kpiCard('Visit Check-ins Due', visitDue.length, 'based on visit frequency', ICONS.sync, visitDue.length>0?'var(--critical)':null)+
         kpiCard('Follow-ups Due', followDue.length, 'overdue or within 7 days', ICONS.myday, followDue.length>0?'var(--critical)':null)+
       '</div>';
 
     if(!mine.length){
-      return kpis+'<div class="grid panels"><div class="card" style="grid-column:1/-1;"><h3>No partners assigned to you yet</h3><p class="empty-note">Once an owner assigns referral partners to you (from the partner\'s edit screen), your calls and follow-ups due will show up here.</p></div></div>';
+      return switcherHtml+kpis+'<div class="grid panels"><div class="card" style="grid-column:1/-1;"><h3>No partners assigned '+(viewingSelf?'to you':'to this rep')+' yet</h3><p class="empty-note">'+(viewingSelf?'Once an owner or manager assigns referral partners to you (from the partner\'s edit screen), your calls and follow-ups due will show up here.':'Once referral partners are assigned to this rep, their calls and follow-ups due will show up here.')+'</p></div></div>';
     }
 
     function myDayRow(p, extraLabel, extraClass, whenNote){
@@ -1385,10 +1557,10 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
       var d = daysUntil(p.next_follow_up);
       var lbl = d<0 ? Math.abs(d)+'d overdue' : (d===0?'Today':d+'d away');
       var cls = d<0?'critical':(d<=2?'warn':'neutral');
-      return myDayRow(p, lbl, cls, fmtDate(p.next_follow_up));
+      return myDayRow(p, lbl, cls, followUpWhenLabel(p));
     }).join('') : '<p class="empty-note">No follow-ups due in the next week.</p>';
 
-    return kpis+
+    return switcherHtml+kpis+
       '<div class="grid panels">'+
         '<div class="card" style="grid-column:1/-1;"><h3>Visit check-ins due</h3><div class="followup-list">'+visitHtml+'</div></div>'+
         '<div class="card" style="grid-column:1/-1;"><h3>Follow-ups due</h3><div class="followup-list">'+followHtml+'</div></div>'+
@@ -1492,7 +1664,7 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
     var rowsHtml = rows.length ? rows.map(function(p){
       var t = typeInfo(p.type); var st = stageInfo(p.stage);
       var d = daysUntil(p.next_follow_up);
-      var dueLabel = p.next_follow_up ? fmtDate(p.next_follow_up) + (d<0?' (overdue)':'') : '—';
+      var dueLabel = p.next_follow_up ? followUpWhenLabel(p) + (d<0?' (overdue)':'') : '—';
       var contacts = p.contacts||[];
       var contactCell = contacts.length ? esc(contacts[0].name||'—')+(contacts.length>1?' <span class="muted">+'+(contacts.length-1)+'</span>':'') : '—';
       return '<tr data-open="'+p.id+'">'+
@@ -1529,12 +1701,14 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
       var self = session && t.id===session.user.id;
       var actions = '';
       if(isOwner() && !self){
-        actions = '<div style="display:flex;gap:6px;">'+
+        actions = '<div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;">'+
           (t.role==='owner' ? '' : '<button class="btn btn-sm" data-promote="'+t.id+'">Make owner</button>')+
+          (t.role==='manager' ? '<button class="btn btn-sm" data-set-role="member" data-set-role-id="'+t.id+'">Make rep</button>' : t.role==='owner' ? '' : '<button class="btn btn-sm" data-set-role="manager" data-set-role-id="'+t.id+'">Make manager</button>')+
           '<button class="btn btn-sm btn-ghost" data-remove-team="'+t.id+'">Remove</button>'+
         '</div>';
       }
-      return '<div class="team-row"><div class="team-row-left"><div class="avatar">'+esc(initials(t.name))+'</div><div><strong>'+esc(t.name)+'</strong>'+(self?' <span class="muted">(you)</span>':'')+'<div class="muted" style="font-size:12px;">'+count+' partner'+(count===1?'':'s')+' added</div></div></div><div style="display:flex;align-items:center;gap:10px;"><span class="role-badge'+(t.role==='member'?' member':'')+'">'+esc(t.role)+'</span>'+actions+'</div></div>';
+      var roleLabel = t.role==='member' ? 'rep' : t.role;
+      return '<div class="team-row"><div class="team-row-left"><div class="avatar">'+esc(initials(t.name))+'</div><div><strong>'+esc(t.name)+'</strong>'+(self?' <span class="muted">(you)</span>':'')+'<div class="muted" style="font-size:12px;">'+count+' partner'+(count===1?'':'s')+' added</div></div></div><div style="display:flex;align-items:center;gap:10px;"><span class="role-badge'+(t.role!=='owner'?' member':'')+'">'+esc(roleLabel)+'</span>'+actions+'</div></div>';
     }).join('') : '<p class="empty-note">Loading…</p>';
 
     return ''+
@@ -1668,9 +1842,15 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
     if(currentView==='myday'){
       document.querySelectorAll('[data-myday-view]').forEach(function(b){ b.addEventListener('click', function(){ openPartnerForm(b.getAttribute('data-myday-view')); }); });
       document.querySelectorAll('[data-myday-call]').forEach(function(b){ b.addEventListener('click', function(){ openLogCallModal(b.getAttribute('data-myday-call')); }); });
+      var repSelect = document.getElementById('myday-rep-select');
+      if(repSelect) repSelect.addEventListener('change', function(){ myDayRepId = repSelect.value || null; render(); });
     }
 
     if(currentView==='dashboard'){
+      var dashLogCallBtn = document.getElementById('dash-log-call-btn');
+      if(dashLogCallBtn) dashLogCallBtn.addEventListener('click', function(){
+        openPartnerPickerModal(function(id){ openLogCallModal(id); }, 'Log a call — choose a referral source');
+      });
       document.querySelectorAll('[data-rep-calls]').forEach(function(row){
         row.addEventListener('click', function(){ openRepLogModal(row.getAttribute('data-rep-calls'), 30); });
       });
@@ -1780,6 +1960,13 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
       });
       document.querySelectorAll('[data-promote]').forEach(function(b){
         b.addEventListener('click', async function(){ await setRole(b.getAttribute('data-promote'), 'owner'); toast('Ownership updated'); render(); });
+      });
+      document.querySelectorAll('[data-set-role]').forEach(function(b){
+        b.addEventListener('click', async function(){
+          var role = b.getAttribute('data-set-role');
+          await setRole(b.getAttribute('data-set-role-id'), role);
+          toast(role==='manager' ? 'Now a manager' : 'Now a rep'); render();
+        });
       });
       var exportBtn = document.getElementById('export-csv-btn');
       if(exportBtn) exportBtn.addEventListener('click', function(){ downloadCsv(); toast('Downloaded'); });
