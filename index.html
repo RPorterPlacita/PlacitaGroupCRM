@@ -95,6 +95,8 @@
   .user-menu{position:relative;}
   .user-btn{display:flex; align-items:center; gap:9px; padding:6px 12px 6px 6px; border-radius:99px; border:1px solid var(--line); background:var(--surface); box-shadow:var(--shadow-sm);}
   .avatar{width:28px; height:28px; border-radius:50%; background:var(--accent); color:var(--accent-ink); display:flex; align-items:center; justify-content:center; font-size:12px; font-weight:800; flex-shrink:0;}
+  .route-stop-num{width:26px; height:26px; border-radius:50%; background:var(--surface-2); color:var(--ink-muted); display:flex; align-items:center; justify-content:center; font-size:11.5px; font-weight:800; flex-shrink:0; margin-top:1px;}
+  .route-stop-num.top{background:var(--good-soft); color:var(--good);}
   .user-btn .name{font-size:13px; font-weight:700;}
   .user-btn .role{font-size:10.5px; color:var(--ink-faint); text-transform:uppercase; letter-spacing:0.05em;}
   .user-dropdown{position:absolute; right:0; top:calc(100% + 8px); background:var(--surface); border:1px solid var(--line); border-radius:10px; box-shadow:var(--shadow-md); min-width:180px; overflow:hidden; z-index:30; display:none;}
@@ -320,6 +322,7 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
     search:'<svg class="icon" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>',
     myday:'<svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.5"/><path d="M12 2.5v2.5M12 19v2.5M4.6 4.6l1.8 1.8M17.6 17.6l1.8 1.8M2.5 12H5M19 12h2.5M4.6 19.4l1.8-1.8M17.6 6.4l1.8-1.8"/></svg>',
     map:'<svg class="icon" viewBox="0 0 24 24"><path d="M9 4 3 6.5v13L9 17l6 2.5 6-2.5v-13L15 6.5 9 4Z"/><path d="M9 4v13M15 6.5V19.5"/></svg>',
+    route:'<svg class="icon" viewBox="0 0 24 24"><circle cx="5" cy="6" r="2.2"/><circle cx="19" cy="18" r="2.2"/><path d="M5 8.2V11a4 4 0 0 0 4 4h6a4 4 0 0 1 4 3"/></svg>',
     plus:'<svg class="icon" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>',
     x:'<svg class="icon" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg>',
     logout:'<svg class="icon" viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/></svg>',
@@ -377,6 +380,7 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
   var userMenuOpen = false;
   var mapFilter = { assignedTo:null };
   var myDayRepId = null; // null = viewing your own day; owners/managers can switch to a teammate's
+  var routeRepId = null; // same idea, for the Weekly Route view
   var leafletMap = null;
   var geocodeCancelRequested = false;
 
@@ -439,7 +443,10 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
   }
   function lastCallAt(p){
     var calls = (p.activity||[]).filter(function(a){ return a.action==='call'; });
-    return calls.length ? calls[0].ts : null;
+    if(!calls.length) return null;
+    var maxTs = calls[0].ts;
+    calls.forEach(function(c){ if(c.ts && c.ts>maxTs) maxTs = c.ts; });
+    return maxTs;
   }
   function visitOverdueDays(p){
     var freqDays = VISIT_FREQUENCY_DAYS[p.visit_frequency];
@@ -448,6 +455,20 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
     if(!baseline) return null;
     var elapsed = Math.floor((Date.now()-new Date(baseline).getTime())/86400000);
     return elapsed - freqDays;
+  }
+  function accountHealth(p){
+    var freqDays = VISIT_FREQUENCY_DAYS[p.visit_frequency];
+    if(!freqDays) return null;
+    var vo = visitOverdueDays(p);
+    if(vo===null) return null;
+    if(vo<=0) return {key:'healthy', label:'Healthy', cls:'good'};
+    if(vo<=freqDays) return {key:'at_risk', label:'At Risk', cls:'warn'};
+    return {key:'cold', label:'Going Cold', cls:'critical'};
+  }
+  function accountHealthBadge(p){
+    var h = accountHealth(p);
+    if(!h) return '';
+    return '<span class="pill '+h.cls+'">'+esc(h.label)+'</span>';
   }
   function typeInfo(key){ for(var i=0;i<PARTNER_TYPES.length;i++){ if(PARTNER_TYPES[i].key===key) return PARTNER_TYPES[i]; } return PARTNER_TYPES[PARTNER_TYPES.length-1]; }
   function stageInfo(name){ for(var i=0;i<STAGES.length;i++){ if(STAGES[i].key===name) return STAGES[i]; } return STAGES[0]; }
@@ -905,7 +926,7 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
       var st = stageInfo(p.stage);
       return '<div class="followup-row" data-list-partner="'+esc(p.id)+'" style="cursor:pointer;">'+
         '<div><div class="followup-org">'+esc(p.org_name)+'</div><div class="followup-when">'+esc(p.city||'')+(p.city?' · ':'')+esc(assignedRepDisplay(p))+'</div></div>'+
-        '<span class="pill" style="background:'+st.color+';color:'+st.ink+';">'+esc(p.stage)+'</span>'+
+        '<div style="display:flex;gap:6px;align-items:center;">'+accountHealthBadge(p)+'<span class="pill" style="background:'+st.color+';color:'+st.ink+';">'+esc(p.stage)+'</span></div>'+
       '</div>';
     }).join('') : '<p class="empty-note">No referral sources match.</p>';
 
@@ -1165,6 +1186,7 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
     var visitStatusNote = !d.visit_frequency ? '' :
       (overdueDays!==null && overdueDays>0 ? '<span style="color:var(--critical);">'+overdueDays+' day'+(overdueDays===1?'':'s')+' overdue</span>' :
       (lastCall ? 'Last call '+fmtDate(lastCall) : 'No call logged yet'));
+    var healthBadgeNote = !isNew ? accountHealthBadge(d) : '';
     var chipsHtml = SERVICE_LINES.map(function(sl){
       var on = (d.service_lines||[]).indexOf(sl)>-1;
       return '<button type="button" class="chip-toggle'+(on?' on':'')+'" data-svc="'+esc(sl)+'">'+esc(sl)+'</button>';
@@ -1202,7 +1224,7 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
           '<div class="field"><label>Priority</label><select id="f-priority">'+prioOptions+'</select></div>'+
           '<div class="field"><label>Next follow-up</label><div style="display:flex;gap:6px;"><input type="date" id="f-nextFollowUp" value="'+esc(d.next_follow_up||'')+'" style="flex:1;"/><input type="time" id="f-nextFollowUpTime" value="'+esc(d.next_follow_up_time||'')+'" style="width:92px;"/></div></div>'+
         '</div>'+
-        '<div class="field"><label>Visit frequency</label><select id="f-visit-freq">'+visitFreqOptions+'</select>'+(visitStatusNote?'<div class="muted" style="font-size:11.5px;margin-top:4px;">'+visitStatusNote+'</div>':'')+'</div>'+
+        '<div class="field"><label>Visit frequency'+(healthBadgeNote?' <span style="margin-left:4px;">'+healthBadgeNote+'</span>':'')+'</label><select id="f-visit-freq">'+visitFreqOptions+'</select>'+(visitStatusNote?'<div class="muted" style="font-size:11.5px;margin-top:4px;">'+visitStatusNote+'</div>':'')+'</div>'+
         '<div class="field"><label>Assigned reps <span class="muted" style="font-weight:400;text-transform:none;letter-spacing:0;">(tap any that apply)</span></label><div class="chips-select" id="assign-chips-select">'+assignedChipsHtml+'</div></div>'+
         '<div class="field"><label>Special notes</label><textarea id="f-special-notes" rows="2" placeholder="e.g. hours of operation, parking, front desk procedures…">'+esc(d.special_notes||'')+'</textarea></div>'+
         '<div class="divider"></div>'+
@@ -1344,6 +1366,20 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
       return '<div class="funnel-row" data-dash-stage="'+esc(s)+'" style="cursor:pointer;" title="Click to see these referral sources"><div>'+esc(s)+'</div><div class="funnel-track"><div class="funnel-fill tabular" style="width:'+pct+'%;background:'+st.color+';color:'+st.ink+';font-size:11px;font-weight:700;">'+(c>0?c:'')+'</div></div><div class="tabular" style="text-align:right;color:var(--ink-muted);">'+c+'</div></div>';
     }).join('') + '<div class="funnel-row" data-dash-stage="Dormant" style="cursor:pointer;" title="Click to see these referral sources"><div class="muted">Dormant</div><div class="funnel-track"><div class="funnel-fill tabular" style="width:'+Math.max(4,Math.round(dormant/maxFunnel*100))+'%;background:var(--stage-5);color:var(--accent-ink);font-size:11px;font-weight:700;">'+(dormant>0?dormant:'')+'</div></div><div class="tabular" style="text-align:right;color:var(--ink-muted);">'+dormant+'</div></div>';
 
+    var healthDefs = [
+      {key:'healthy', label:'Healthy', cls:'good', color:'var(--good)'},
+      {key:'at_risk', label:'At Risk', cls:'warn', color:'var(--warn)'},
+      {key:'cold', label:'Going Cold', cls:'critical', color:'var(--critical)'},
+      {key:'not_tracked', label:'No cadence set', cls:'neutral', color:'var(--neutral)'}
+    ];
+    var healthCounts = {healthy:0, at_risk:0, cold:0, not_tracked:0};
+    DATA.partners.forEach(function(p){ var h = accountHealth(p); healthCounts[h?h.key:'not_tracked']++; });
+    var maxHealth = Math.max.apply(null, healthDefs.map(function(h){return healthCounts[h.key];}).concat([1]));
+    var healthHtml = DATA.partners.length ? healthDefs.filter(function(h){ return healthCounts[h.key]>0; }).map(function(h){
+      var c = healthCounts[h.key]; var pct = Math.round(c/maxHealth*100);
+      return '<div class="barlist-row" data-dash-health="'+esc(h.key)+'" style="cursor:pointer;" title="Click to see these referral sources"><div class="barlist-name"><span class="swatch" style="background:'+h.color+';"></span>'+esc(h.label)+'</div><div class="barlist-track"><div class="barlist-fill" style="width:'+(pct||4)+'%;background:'+h.color+';"></div></div><div class="barlist-val tabular">'+c+'</div></div>';
+    }).join('') : '<p class="empty-note">Add partners to see account health.</p>';
+
     var typeCounts = {};
     PARTNER_TYPES.forEach(function(t){ typeCounts[t.key]=0; });
     DATA.partners.forEach(function(p){ if(typeCounts.hasOwnProperty(p.type)) typeCounts[p.type]++; });
@@ -1477,6 +1513,7 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
         kpiCard('Referrals Logged', k.totalReferrals, k.admittedReferrals+' admitted as client', '<svg class="icon" viewBox="0 0 24 24"><path d="m5 13 4 4L19 7"/></svg>')+
       '</div>'+
       '<div class="grid panels">'+
+        '<div class="card"><h3>Account health <span class="n">(visit-cadence based)</span></h3><div class="barlist">'+healthHtml+'</div></div>'+
         '<div class="card"><h3>Pipeline funnel</h3><div class="funnel">'+funnelHtml+'</div></div>'+
         '<div class="card"><h3>Referrals by service line</h3><div class="barlist">'+refSvcHtml+'</div></div>'+
         '<div class="card"><h3>Visit check-ins overdue</h3><div class="followup-list">'+visitOverdueHtml+'</div></div>'+
@@ -1511,6 +1548,119 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
     var followDue = mine.filter(function(p){ var d=daysUntil(p.next_follow_up); return d!==null && d<=7; })
       .slice().sort(function(a,b){ return (a.next_follow_up||'')<(b.next_follow_up||'')?-1:1; });
     return { mine:mine, visitDue:visitDue, followDue:followDue };
+  }
+
+  // ---------- Weekly suggested route + account health + scorecard ----------
+
+  function getTopAccountsForRep(repId, n){
+    n = n || 20;
+    var mine = DATA.partners.filter(function(p){ return partnerHasRep(p, repId); });
+    var high = mine.filter(function(p){ return p.priority==='High'; });
+    var result = high.slice();
+    if(result.length < n){
+      var rest = mine.filter(function(p){ return p.priority!=='High'; })
+        .slice().sort(function(a,b){ return (b.referrals||[]).length - (a.referrals||[]).length; });
+      result = result.concat(rest.slice(0, n-result.length));
+    }
+    return result.slice(0, n);
+  }
+
+  function nearestNeighborOrder(points){
+    if(points.length<=2) return points.slice();
+    var remaining = points.slice();
+    var route = [remaining.shift()];
+    while(remaining.length){
+      var last = route[route.length-1];
+      var bestIdx = 0, bestDist = Infinity;
+      remaining.forEach(function(p,i){
+        var d = Math.pow(p.lat-last.lat,2)+Math.pow(p.lng-last.lng,2);
+        if(d<bestDist){ bestDist=d; bestIdx=i; }
+      });
+      route.push(remaining.splice(bestIdx,1)[0]);
+    }
+    return route;
+  }
+
+  function buildWeeklyRoute(repId){
+    var mine = DATA.partners.filter(function(p){ return partnerHasRep(p, repId); });
+    var topAccounts = getTopAccountsForRep(repId, 20);
+    var topIds = {}; topAccounts.forEach(function(p){ topIds[p.id]=true; });
+
+    var reasons = {};
+    topAccounts.forEach(function(p){ reasons[p.id] = (p.priority==='High') ? 'Top account (High priority)' : 'Top account (referral volume)'; });
+
+    var visitDue = mine.filter(function(p){ var vo=visitOverdueDays(p); return vo!==null && vo>0 && !topIds[p.id]; })
+      .sort(function(a,b){ return visitOverdueDays(b)-visitOverdueDays(a); });
+    visitDue.forEach(function(p){ reasons[p.id] = visitOverdueDays(p)+'d overdue for a visit'; });
+
+    var followDue = mine.filter(function(p){ var d=daysUntil(p.next_follow_up); return d!==null && d<=7 && !topIds[p.id] && !reasons[p.id]; })
+      .sort(function(a,b){ return (a.next_follow_up||'')<(b.next_follow_up||'')?-1:1; });
+    followDue.forEach(function(p){ var d=daysUntil(p.next_follow_up); reasons[p.id] = d<0 ? (Math.abs(d)+'d overdue follow-up') : d===0 ? 'Follow-up due today' : 'Follow-up due in '+d+'d'; });
+
+    var seen = {};
+    var stops = [];
+    topAccounts.concat(visitDue).concat(followDue).forEach(function(p){ if(!seen[p.id]){ stops.push(p); seen[p.id]=true; } });
+
+    var withLoc = stops.filter(function(p){ return p.lat!=null && p.lng!=null; });
+    var noLoc = stops.filter(function(p){ return p.lat==null || p.lng==null; });
+    var ordered = nearestNeighborOrder(withLoc).concat(noLoc);
+
+    return ordered.map(function(p, i){ return { partner:p, reason: reasons[p.id] || 'Due soon', order: i+1, isTop: !!topIds[p.id] }; });
+  }
+
+  function weekBounds(ref){
+    var d = ref ? new Date(ref) : new Date();
+    d.setHours(0,0,0,0);
+    var day = d.getDay(); // 0=Sun..6=Sat
+    var diffToMonday = (day===0) ? -6 : (1-day);
+    var start = new Date(d); start.setDate(d.getDate()+diffToMonday);
+    var end = new Date(start); end.setDate(start.getDate()+7);
+    return { start:start, end:end };
+  }
+
+  function wasVisitedThisWeek(p, wk){
+    return (p.activity||[]).some(function(a){
+      if(a.action!=='call') return false;
+      var t = new Date(a.ts).getTime();
+      return t>=wk.start.getTime() && t<wk.end.getTime();
+    });
+  }
+
+  function getWeeklyScorecard(repId){
+    var wk = weekBounds();
+    var mine = DATA.partners.filter(function(p){ return partnerHasRep(p, repId); });
+
+    // Visits due this week: anything with a visit frequency that is either currently overdue,
+    // or whose cadence would put its next check-in inside this week.
+    var visitsDueList = mine.filter(function(p){ return VISIT_FREQUENCY_DAYS[p.visit_frequency]; });
+    var visitsCompleted = visitsDueList.filter(function(p){ return wasVisitedThisWeek(p, wk); }).length;
+    var visitsStillDue = visitsDueList.filter(function(p){ var vo=visitOverdueDays(p); return vo!==null && vo>0 && !wasVisitedThisWeek(p, wk); }).length;
+
+    // Follow-ups that were due this week, and whether a call was logged for that partner this week.
+    var followDueList = mine.filter(function(p){
+      if(!p.next_follow_up) return false;
+      var t = new Date(p.next_follow_up+'T00:00:00').getTime();
+      return t>=wk.start.getTime() && t<wk.end.getTime();
+    });
+    var followsKept = followDueList.filter(function(p){ return wasVisitedThisWeek(p, wk); }).length;
+
+    // Referrals this rep logged this week.
+    var repName = (DATA.team.filter(function(t){return t.id===repId;})[0]||{}).name;
+    var referralsLogged = 0;
+    DATA.partners.forEach(function(p){
+      (p.referrals||[]).forEach(function(r){
+        if(r.logged_by!==repName) return;
+        var t = new Date(r.ts).getTime();
+        if(t>=wk.start.getTime() && t<wk.end.getTime()) referralsLogged++;
+      });
+    });
+
+    return {
+      weekStart: wk.start, weekEnd: wk.end,
+      visitsCompleted: visitsCompleted, visitsDue: visitsCompleted+visitsStillDue,
+      followsKept: followsKept, followsDue: followDueList.length,
+      referralsLogged: referralsLogged
+    };
   }
 
   function renderMyDayView(){
@@ -1564,6 +1714,59 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
       '<div class="grid panels">'+
         '<div class="card" style="grid-column:1/-1;"><h3>Visit check-ins due</h3><div class="followup-list">'+visitHtml+'</div></div>'+
         '<div class="card" style="grid-column:1/-1;"><h3>Follow-ups due</h3><div class="followup-list">'+followHtml+'</div></div>'+
+      '</div>';
+  }
+
+  function renderRouteView(){
+    var myId = session && session.user.id;
+    var canSwitch = canSeeAllReps();
+    var viewingId = canSwitch && routeRepId ? routeRepId : myId;
+    var viewingTeammate = DATA.team.filter(function(t){ return t.id===viewingId; })[0];
+    var viewingSelf = viewingId===myId;
+
+    var switcherHtml = '';
+    if(canSwitch){
+      var repOptions = DATA.team.map(function(t){ return '<option value="'+t.id+'"'+(viewingId===t.id?' selected':'')+'>'+esc(t.id===myId?(t.name+' (you)'):t.name)+'</option>'; }).join('');
+      switcherHtml = '<div class="table-toolbar" style="margin-bottom:12px;"><label class="muted" style="font-size:12.5px;">Viewing route for</label><select id="route-rep-select">'+repOptions+'</select></div>';
+    }
+
+    var score = getWeeklyScorecard(viewingId);
+    var pct = function(a,b){ return b>0 ? Math.round(a/b*100) : null; };
+    var visitPct = pct(score.visitsCompleted, score.visitsDue);
+    var followPct = pct(score.followsKept, score.followsDue);
+
+    var scoreHtml = '<div class="grid kpi-row">'+
+      kpiCard('Visits this week', score.visitsCompleted+' of '+score.visitsDue, visitPct===null?'no cadence set yet':visitPct+'% on pace', ICONS.sync, (visitPct!==null && visitPct<60)?'var(--critical)':null)+
+      kpiCard('Follow-ups kept', score.followsKept+' of '+score.followsDue, followPct===null?'none due this week':followPct+'% kept', ICONS.myday, (followPct!==null && followPct<60)?'var(--critical)':null)+
+      kpiCard('Referrals logged', score.referralsLogged, 'this week', ICONS.partners)+
+    '</div>';
+
+    var route = buildWeeklyRoute(viewingId);
+
+    if(!route.length){
+      return switcherHtml+scoreHtml+'<div class="grid panels"><div class="card" style="grid-column:1/-1;"><h3>Nothing on the route this week</h3><p class="empty-note">'+(viewingSelf?'Once you have assigned partners with a priority, visit frequency, or an upcoming follow-up, your weekly route will build itself here.':'This rep has no partners due for a route this week.')+'</p></div></div>';
+    }
+
+    var rowsHtml = route.map(function(stop){
+      var p = stop.partner;
+      var health = accountHealthBadge(p);
+      return '<div class="followup-row" style="align-items:flex-start;">'+
+        '<div style="display:flex;align-items:flex-start;gap:10px;">'+
+          '<div class="route-stop-num'+(stop.isTop?' top':'')+'">'+stop.order+'</div>'+
+          '<div><div class="followup-org">'+esc(p.org_name)+(stop.isTop?' <span class="pill good" style="margin-left:4px;">Top account</span>':'')+' '+health+'</div>'+
+          '<div class="followup-when">'+esc(p.city||'')+(p.city?' · ':'')+esc(stop.reason)+'</div></div>'+
+        '</div>'+
+        '<div style="display:flex;align-items:center;gap:8px;flex-shrink:0;">'+
+          '<button class="btn btn-sm" data-route-call="'+p.id+'">Log call</button>'+
+          '<button class="btn btn-sm btn-ghost" data-route-view="'+p.id+'">View</button>'+
+        '</div></div>';
+    }).join('');
+
+    return switcherHtml+scoreHtml+
+      '<div class="grid panels">'+
+        '<div class="card" style="grid-column:1/-1;"><h3>This week\'s suggested order <span class="n">('+route.length+' stops'+(canSwitch && !viewingSelf && viewingTeammate?' for '+esc(viewingTeammate.name):'')+')</span></h3>'+
+        '<p class="muted" style="font-size:12.5px;margin:-4px 0 12px;">Top accounts always get a spot, even if they\'re not yet due. The rest fills in with what\'s overdue or coming due, grouped so the stops are easy to drive in order.</p>'+
+        '<div class="followup-list">'+rowsHtml+'</div></div>'+
       '</div>';
   }
 
@@ -1671,6 +1874,7 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
         '<td class="org-cell" data-label="Organization">'+esc(p.org_name)+'</td>'+
         '<td data-label="Type"><span class="type-tag"><span class="swatch" style="background:'+t.color+';"></span>'+esc(t.label)+'</span></td>'+
         '<td data-label="Stage"><span class="stage-pill" style="background:'+st.color+';color:'+st.ink+';">'+esc(p.stage)+'</span></td>'+
+        '<td data-label="Health">'+(accountHealthBadge(p)||'<span class="muted">—</span>')+'</td>'+
         '<td data-label="Contact">'+contactCell+'</td>'+
         '<td data-label="Next Follow-up" style="color:'+(d!==null&&d<0?'var(--critical)':'inherit')+';">'+dueLabel+'</td>'+
         '<td class="muted" data-label="City">'+esc(p.city||'—')+'</td>'+
@@ -1691,7 +1895,7 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
         '<button class="btn btn-primary" id="add-partner-btn">'+ICONS.plus+' Add Partner</button>'+
       '</div>'+
       '<div class="table-scroll"><table class="partners-table"><thead><tr>'+
-        '<th data-sort="org_name">Organization</th><th data-sort="type">Type</th><th data-sort="stage">Stage</th><th>Contact</th><th data-sort="next_follow_up">Next Follow-up</th><th data-sort="city">City</th><th data-sort="zip">Zip</th><th data-sort="assigned_to_name">Assigned</th>'+
+        '<th data-sort="org_name">Organization</th><th data-sort="type">Type</th><th data-sort="stage">Stage</th><th>Health</th><th>Contact</th><th data-sort="next_follow_up">Next Follow-up</th><th data-sort="city">City</th><th data-sort="zip">Zip</th><th data-sort="assigned_to_name">Assigned</th>'+
       '</tr></thead><tbody>'+rowsHtml+'</tbody></table></div>';
   }
 
@@ -1783,6 +1987,7 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
     var navItems = [
       {key:'dashboard', label:'Dashboard', ico:ICONS.dashboard},
       {key:'myday', label:'My Day', ico:ICONS.myday},
+      {key:'route', label:'Weekly Route', ico:ICONS.route},
       {key:'partners', label:'Referral Partners', ico:ICONS.partners},
       {key:'map', label:'Map', ico:ICONS.map},
       {key:'marketing', label:'Marketing Plan', ico:ICONS.marketing},
@@ -1797,10 +2002,11 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
       '<div class="nav">'+navHtml+'</div>'+
       '<div class="sync-dot">'+ICONS.sync+'<span>Synced live</span></div>';
 
-    var titleMap = {dashboard:'Dashboard', myday:'My Day', partners:'Referral Partners', map:'Map', marketing:'Marketing Plan', team:'Team & Settings'};
+    var titleMap = {dashboard:'Dashboard', myday:'My Day', route:'Weekly Route', partners:'Referral Partners', map:'Map', marketing:'Marketing Plan', team:'Team & Settings'};
     var subMap = {
       dashboard:'Placita Group referral network at a glance',
       myday:'Your assigned partners — calls and follow-ups due today',
+      route:'This week\'s suggested visiting order, built from priority, overdue status, and location',
       partners: DATA.partners.length+' referral partner'+(DATA.partners.length===1?'':'s')+' tracked',
       map:'Referral sources by location',
       marketing:'Strategy notes and campaign tracker',
@@ -1814,7 +2020,7 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
         '</div>'+
       '</div>'+
       '<div class="view active">'+
-        (currentView==='dashboard'?renderDashboard():currentView==='myday'?renderMyDayView():currentView==='partners'?renderPartnersView():currentView==='map'?renderMapView():currentView==='marketing'?renderMarketingView():renderTeamView())+
+        (currentView==='dashboard'?renderDashboard():currentView==='myday'?renderMyDayView():currentView==='route'?renderRouteView():currentView==='partners'?renderPartnersView():currentView==='map'?renderMapView():currentView==='marketing'?renderMarketingView():renderTeamView())+
       '</div>';
 
     wireEvents();
@@ -1844,6 +2050,13 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
       document.querySelectorAll('[data-myday-call]').forEach(function(b){ b.addEventListener('click', function(){ openLogCallModal(b.getAttribute('data-myday-call')); }); });
       var repSelect = document.getElementById('myday-rep-select');
       if(repSelect) repSelect.addEventListener('change', function(){ myDayRepId = repSelect.value || null; render(); });
+    }
+
+    if(currentView==='route'){
+      document.querySelectorAll('[data-route-view]').forEach(function(b){ b.addEventListener('click', function(){ openPartnerForm(b.getAttribute('data-route-view')); }); });
+      document.querySelectorAll('[data-route-call]').forEach(function(b){ b.addEventListener('click', function(){ openLogCallModal(b.getAttribute('data-route-call')); }); });
+      var routeRepSelect = document.getElementById('route-rep-select');
+      if(routeRepSelect) routeRepSelect.addEventListener('change', function(){ routeRepId = routeRepSelect.value || null; render(); });
     }
 
     if(currentView==='dashboard'){
@@ -1882,6 +2095,14 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
           var s = row.getAttribute('data-dash-stage');
           var matches = DATA.partners.filter(function(p){ return p.stage===s; });
           openPartnerListModal(s+' — referral sources', matches);
+        });
+      });
+      document.querySelectorAll('[data-dash-health]').forEach(function(row){
+        row.addEventListener('click', function(){
+          var key = row.getAttribute('data-dash-health');
+          var matches = DATA.partners.filter(function(p){ var h = accountHealth(p); return (h?h.key:'not_tracked')===key; });
+          var label = key==='healthy'?'Healthy':key==='at_risk'?'At Risk':key==='cold'?'Going Cold':'No cadence set';
+          openPartnerListModal(label+' — referral sources', matches);
         });
       });
       document.querySelectorAll('[data-dash-refsvc]').forEach(function(row){
