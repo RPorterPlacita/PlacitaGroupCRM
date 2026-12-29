@@ -352,6 +352,7 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
     {key:'other',      label:'Professional & Community',   color:'var(--cat-8)'}
   ];
   var SERVICE_LINES = ['Home Care','Hospice','Mobile Primary Care','Transitional Care','Complex Chronic Care Management'];
+  var MONTH_NAMES = ['January','February','March','April','May','June','July','August','September','October','November','December'];
   var STAGES = [
     {key:'Prospect', color:'var(--stage-1)', ink:'var(--ink)'},
     {key:'Contacted', color:'var(--stage-2)', ink:'var(--ink)'},
@@ -361,8 +362,8 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
   ];
   var FUNNEL_STAGES = ['Prospect','Contacted','Meeting Scheduled','Active Partner'];
   var PRIORITIES = ['High','Medium','Low'];
-  var VISIT_FREQUENCIES = ['Weekly','Bi-weekly','Monthly'];
-  var VISIT_FREQUENCY_DAYS = {'Weekly':7,'Bi-weekly':14,'Monthly':30};
+  var VISIT_FREQUENCIES = ['Weekly','Twice a month','Monthly'];
+  var VISIT_FREQUENCY_DAYS = {'Weekly':7,'Twice a month':14,'Monthly':30};
   var DEFAULT_MARKETING_PLAN = {
     target_segments: "1. Hospital discharge planning teams & case managers — highest-value, time-sensitive referrals for Transitional Care and Home Care.\n2. Physician practices (primary care & specialists treating frail/elderly patients) — steady source for Mobile Primary Care and Complex Chronic Care Management.\n3. Skilled nursing & rehab facilities — post-rehab transitions into Home Care or Transitional Care.\n4. Assisted living & senior living communities — Mobile Primary Care and Hospice referrals.\n5. Hospice liaisons and palliative care teams at other agencies — Hospice referrals.\n6. Community: senior centers, faith communities, elder-law attorneys, financial planners — Home Care and Complex Chronic Care Management word-of-mouth.",
     channels_tactics: "• Direct relationship marketing: recurring in-person visits and lunch-and-learns with discharge planners and case managers — the highest-ROI channel in post-acute referral marketing.\n• Physician liaison program: a dedicated rep visiting primary care and specialist offices on a monthly cadence.\n• Educational in-services at SNFs and assisted living communities on Placita's service lines.\n• Local presence: sponsor or attend senior-focused community events and health fairs.\n• Digital: keep PlacitaCare.com, PlacitaMobilePrimary.com and PlacitaHospice.com current with clear service-line pages and a fast referral form; build local SEO for \"home care\" / \"hospice\" searches in the service area; manage Google Business Profile reviews.\n• Quarterly referral-source newsletter: capacity updates, new service lines, outcomes.\n• Log every outreach touch in this CRM so cadence isn't left to memory.",
@@ -383,6 +384,7 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
   var myDayRepId = null; // null = viewing your own day; owners/managers can switch to a teammate's
   var routeRepId = null; // same idea, for the Weekly Route view
   var keyAccountsRepId = null; // same idea, for the Top Accounts view
+  var marketingPlanYear = null; // null = use defaultCampaignYear(); set once the user flips years
   var leafletMap = null;
   var geocodeCancelRequested = false;
 
@@ -685,26 +687,12 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
   async function markContactDelivered(partnerId, idx){
     var p = getPartner(partnerId); if(!p) return;
     var current = getCurrentCampaign();
-    if(!current){ toast('No active campaign — mark one Active on the Marketing Plan page first', true); return; }
+    if(!current){ toast('No campaign is running right now — add one with a date on the Marketing Plan page', true); return; }
     var contacts = (p.contacts||[]).slice();
     if(!contacts[idx]) return;
     contacts[idx] = Object.assign({}, contacts[idx], { last_campaign_id: current.id, last_campaign_at: nowIso() });
     await saveContacts(partnerId, contacts);
     toast('Marked delivered for '+current.name); render();
-  }
-
-  async function setCampaignStatus(id, status){
-    if(status==='Active'){
-      var others = DATA.campaigns.filter(function(c){ return c.status==='Active' && c.id!==id; });
-      for(var i=0;i<others.length;i++){
-        await sbClient.from('campaigns').update({status:'Complete'}).eq('id', others[i].id);
-        others[i].status = 'Complete';
-      }
-    }
-    var res = await sbClient.from('campaigns').update({status:status}).eq('id', id).select().single();
-    if(res.error){ toast('Couldn’t update: '+res.error.message, true); return; }
-    var c = DATA.campaigns.filter(function(x){ return x.id===id; })[0];
-    if(c) Object.assign(c, res.data);
   }
 
   async function relocatePartner(id){
@@ -1706,27 +1694,63 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
   }
 
   // ---------- Top Accounts: key contacts + campaign coverage ----------
-  // "Current campaign" is whichever row in the Marketing Plan's campaign tracker is marked
-  // Active (most recent by date if more than one somehow is). Reps mark their own key contacts
-  // manually — there's no auto-weighting — and "reached this campaign" is a manual checkbox per
-  // contact, since referral/admission outcomes live in the separate HIPAA system and don't sync here.
+  // "Current campaign" is fully automatic, based on dates — no manual flagging. Each campaign
+  // in the tracker runs for 14 days starting on its date (matching the "20 flyers/week for two
+  // weeks" cadence), and whichever one's window contains today is "current." Reps mark their own
+  // key contacts manually — there's no auto-weighting — and "reached this campaign" is a manual
+  // checkbox per contact, since referral/admission outcomes live in the separate HIPAA system and
+  // don't sync here.
 
+  function campaignWindow(camp){
+    if(!camp || !camp.date) return null;
+    var start = new Date(camp.date+'T00:00:00');
+    var end = new Date(start); end.setDate(start.getDate()+14);
+    return { start:start, end:end };
+  }
+  // Which year the Campaign tracker's month-by-month calendar opens to, before the user has
+  // flipped years themselves: whichever year most of her existing campaigns fall in, or — if
+  // she hasn't entered any yet — next year once she's planning ahead in the last couple months
+  // of this one, otherwise this year.
+  function defaultCampaignYear(){
+    var withDate = DATA.campaigns.filter(function(c){ return c.date; });
+    if(withDate.length){
+      var counts = {};
+      withDate.forEach(function(c){ var y = c.date.slice(0,4); counts[y] = (counts[y]||0)+1; });
+      var years = Object.keys(counts).sort(function(a,b){ return counts[b]-counts[a]; });
+      return parseInt(years[0], 10);
+    }
+    var now = new Date();
+    return now.getFullYear() + (now.getMonth()>=9 ? 1 : 0);
+  }
+  function campaignStatusInfo(c){
+    if(!c.date) return { label:'No date set', cls:'neutral' };
+    var w = campaignWindow(c);
+    var now = Date.now();
+    if(now < w.start.getTime()) return { label:'Upcoming', cls:'warn' };
+    if(now < w.end.getTime()) return { label:'Active now', cls:'good' };
+    return { label:'Complete', cls:'neutral' };
+  }
   function getCurrentCampaign(){
-    var active = DATA.campaigns.filter(function(c){ return c.status==='Active'; });
+    var now = Date.now();
+    var active = DATA.campaigns.filter(function(c){
+      var w = campaignWindow(c);
+      return w && now>=w.start.getTime() && now<w.end.getTime();
+    });
     if(!active.length) return null;
+    // If two campaigns' dates somehow overlap, prefer whichever started most recently.
     return active.slice().sort(function(a,b){ return (b.date||'')<(a.date||'')?-1:1; })[0];
+  }
+  function getNextCampaign(){
+    var now = Date.now();
+    var upcoming = DATA.campaigns.filter(function(c){ var w = campaignWindow(c); return w && w.start.getTime()>now; });
+    if(!upcoming.length) return null;
+    return upcoming.slice().sort(function(a,b){ return (a.date||'')<(b.date||'')?-1:1; })[0];
   }
   function getPreviousCampaign(current){
     if(!current || !current.date) return null;
     var earlier = DATA.campaigns.filter(function(c){ return c.id!==current.id && c.date && c.date<current.date; });
     if(!earlier.length) return null;
     return earlier.slice().sort(function(a,b){ return (b.date||'')<(a.date||'')?-1:1; })[0];
-  }
-  function campaignWindow(camp){
-    if(!camp || !camp.date) return null;
-    var start = new Date(camp.date+'T00:00:00');
-    var end = new Date(start); end.setDate(start.getDate()+14);
-    return { start:start, end:end };
   }
   function contactLastTouch(p, label){
     var calls = (p.activity||[]).filter(function(a){ return a.action==='call' && a.contacts && a.contacts.indexOf(label)>-1; });
@@ -1906,9 +1930,12 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
       switcherHtml = '<div class="table-toolbar" style="margin-bottom:12px;"><label class="muted" style="font-size:12.5px;">Viewing top accounts for</label><select id="keyaccounts-rep-select">'+repOptions+'</select></div>';
     }
 
+    var nextCampaign = !currentCampaign ? getNextCampaign() : null;
     var campaignBanner = currentCampaign ?
       '<div class="banner info">Current campaign: <strong>'+esc(currentCampaign.name)+'</strong>'+(currentCampaign.date?' · started '+fmtDate(currentCampaign.date):'')+'. Mark each key contact delivered as you hand out this campaign\'s flyer or giveaway.</div>' :
-      '<div class="banner info">No campaign is marked Active right now — go to Marketing Plan → Campaign tracker and mark one Active to track flyer/giveaway delivery here.</div>';
+      (nextCampaign ?
+        '<div class="banner info">No campaign is running right now. Next up: <strong>'+esc(nextCampaign.name)+'</strong>, starting '+fmtDate(nextCampaign.date)+'.</div>' :
+        '<div class="banner info">No campaign is scheduled right now — add one with a date on the Marketing Plan page and it\'ll show here automatically once it starts.</div>');
 
     var topAccounts = getTopAccountsForRep(viewingId, 20);
     var keyContacts = getKeyContactsForRep(viewingId);
@@ -2136,10 +2163,23 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
 
   function renderMarketingView(){
     var mp = DATA.marketingPlan || DEFAULT_MARKETING_PLAN;
-    var campRows = DATA.campaigns.length ? DATA.campaigns.map(function(c){
-      var statusBtn = c.status==='Active' ? '<button class="btn btn-sm btn-ghost" data-camp-complete="'+c.id+'">Mark complete</button>' : '<button class="btn btn-sm" data-camp-active="'+c.id+'">Mark active</button>';
-      return '<tr><td class="org-cell">'+esc(c.name)+'</td><td>'+esc(c.channel)+'</td><td>'+esc(c.segment)+'</td><td><span class="pill '+(c.status==='Active'?'good':c.status==='Complete'?'neutral':'warn')+'">'+esc(c.status)+'</span></td><td>'+fmtDate(c.date)+'</td><td style="display:flex;gap:6px;">'+statusBtn+'<button class="btn btn-sm btn-ghost" data-del-campaign="'+c.id+'">Remove</button></td></tr>';
-    }).join('') : '<tr><td colspan="6" class="empty-note">No campaigns yet.</td></tr>';
+    var year = marketingPlanYear || defaultCampaignYear();
+
+    function campaignCardHtml(c){
+      var status = campaignStatusInfo(c);
+      return '<div class="followup-row">'+
+        '<div><div class="followup-org">'+esc(c.name)+' <span class="pill '+status.cls+'" style="margin-left:4px;">'+esc(status.label)+'</span></div>'+
+        '<div class="followup-when">'+(c.channel?esc(c.channel)+' · ':'')+(c.segment?esc(c.segment)+' · ':'')+fmtDate(c.date)+(c.date?' – '+fmtDate(campaignWindow(c).end):'')+'</div></div>'+
+        '<button class="btn btn-sm btn-ghost" data-del-campaign="'+c.id+'">Remove</button>'+
+      '</div>';
+    }
+
+    var monthsHtml = MONTH_NAMES.map(function(mName, mi){
+      var inMonth = DATA.campaigns.filter(function(c){ return c.date && c.date.slice(0,4)===String(year) && parseInt(c.date.slice(5,7),10)-1===mi; })
+        .slice().sort(function(a,b){ return (a.date||'')<(b.date||'')?-1:1; });
+      var body = inMonth.length ? inMonth.map(campaignCardHtml).join('') : '<p class="empty-note">No campaign scheduled yet.</p>';
+      return '<div class="card" style="margin-bottom:10px;"><h4 style="margin-bottom:8px;">'+mName+' '+year+'</h4>'+body+'</div>';
+    }).join('');
 
     return ''+
       '<div class="banner info">Export your partner data (Team → Export CSV) any time and ask Claude to turn the current pipeline into a refreshed strategy — this workspace is a living starting point.</div>'+
@@ -2150,8 +2190,13 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
         '<div class="card strategy-block"><h4>90-day action plan</h4><textarea id="ms-ninety_day_plan">'+esc(mp.ninety_day_plan)+'</textarea></div>'+
       '</div>'+
       '<div style="margin:10px 0 0;"><button class="btn btn-primary btn-sm" id="save-strategy-btn">Save strategy notes</button></div>'+
-      '<div class="card section-gap"><h3>Campaign tracker</h3>'+
-        '<div class="table-scroll"><table><thead><tr><th>Campaign</th><th>Channel</th><th>Target segment</th><th>Status</th><th>Date</th><th></th></tr></thead><tbody>'+campRows+'</tbody></table></div>'+
+      '<div class="card section-gap">'+
+        '<div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">'+
+          '<h3 style="margin:0;">Campaign tracker <span class="n">(2 a month keeps you on pace for a 26-campaign year)</span></h3>'+
+          '<div style="display:flex;align-items:center;gap:8px;"><button class="btn btn-sm btn-ghost" id="camp-year-prev">&larr;</button><strong>'+year+'</strong><button class="btn btn-sm btn-ghost" id="camp-year-next">&rarr;</button></div>'+
+        '</div>'+
+        '<p class="muted" style="font-size:12.5px;margin:6px 0 12px;">Status updates on its own from each campaign\'s date — a campaign runs for 14 days starting on the date you give it, so there\'s nothing to mark by hand.</p>'+
+        '<div class="grid panels">'+monthsHtml+'</div>'+
         '<div class="field-row" style="margin-top:14px;align-items:end;">'+
           '<div class="field" style="margin-bottom:0;"><label>Campaign</label><input id="camp-name" placeholder="e.g. Discharge planner lunch series"/></div>'+
           '<div class="field" style="margin-bottom:0;"><label>Channel</label><input id="camp-channel" placeholder="e.g. In-person"/></div>'+
@@ -2450,21 +2495,14 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
             var res = await sbClient.from('campaigns').delete().eq('id', id);
             if(res.error){ toast('Couldn’t remove: '+res.error.message, true); return; }
             DATA.campaigns = DATA.campaigns.filter(function(c){ return c.id!==id; });
+            render();
           });
         });
       });
-      document.querySelectorAll('[data-camp-active]').forEach(function(b){
-        b.addEventListener('click', async function(){
-          await setCampaignStatus(b.getAttribute('data-camp-active'), 'Active');
-          toast('Campaign marked active'); render();
-        });
-      });
-      document.querySelectorAll('[data-camp-complete]').forEach(function(b){
-        b.addEventListener('click', async function(){
-          await setCampaignStatus(b.getAttribute('data-camp-complete'), 'Complete');
-          toast('Campaign marked complete'); render();
-        });
-      });
+      var yearPrevBtn = document.getElementById('camp-year-prev');
+      var yearNextBtn = document.getElementById('camp-year-next');
+      if(yearPrevBtn) yearPrevBtn.addEventListener('click', function(){ marketingPlanYear = (marketingPlanYear||defaultCampaignYear())-1; render(); });
+      if(yearNextBtn) yearNextBtn.addEventListener('click', function(){ marketingPlanYear = (marketingPlanYear||defaultCampaignYear())+1; render(); });
     }
   }
 
