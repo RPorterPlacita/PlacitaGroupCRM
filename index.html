@@ -327,7 +327,8 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
     x:'<svg class="icon" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg>',
     logout:'<svg class="icon" viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/></svg>',
     chevronDown:'<svg class="icon" viewBox="0 0 24 24" style="width:13px;height:13px;"><path d="m6 9 6 6 6-6"/></svg>',
-    sync:'<svg class="icon" viewBox="0 0 24 24" style="width:12px;height:12px;"><path d="M3 12a9 9 0 0 1 15-6.7L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-15 6.7L3 16"/><path d="M3 21v-5h5"/></svg>'
+    sync:'<svg class="icon" viewBox="0 0 24 24" style="width:12px;height:12px;"><path d="M3 12a9 9 0 0 1 15-6.7L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-15 6.7L3 16"/><path d="M3 21v-5h5"/></svg>',
+    star:'<svg class="icon" viewBox="0 0 24 24"><path d="M12 3.3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17.2l-5.4 2.9 1-6.1-4.4-4.3 6.1-.9L12 3.3Z"/></svg>'
   };
 
   if(!SUPABASE_URL || SUPABASE_URL.indexOf('YOUR_SUPABASE')===0 || !SUPABASE_ANON_KEY || SUPABASE_ANON_KEY.indexOf('YOUR_SUPABASE')===0){
@@ -381,6 +382,7 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
   var mapFilter = { assignedTo:null };
   var myDayRepId = null; // null = viewing your own day; owners/managers can switch to a teammate's
   var routeRepId = null; // same idea, for the Weekly Route view
+  var keyAccountsRepId = null; // same idea, for the Top Accounts view
   var leafletMap = null;
   var geocodeCancelRequested = false;
 
@@ -671,6 +673,38 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
     var res = await sbClient.from('partners').update({lat:lat, lng:lng}).eq('id', id).select().single();
     if(res.error){ toast('Couldn’t save location: '+res.error.message, true); return; }
     Object.assign(p, res.data);
+  }
+
+  async function saveContacts(id, contacts){
+    var p = getPartner(id); if(!p) return;
+    var res = await sbClient.from('partners').update({contacts:contacts, updated_by:session.user.id, updated_by_name:profile.name, updated_at:nowIso()}).eq('id', id).select().single();
+    if(res.error){ toast('Couldn’t save: '+res.error.message, true); return; }
+    Object.assign(p, res.data);
+  }
+
+  async function markContactDelivered(partnerId, idx){
+    var p = getPartner(partnerId); if(!p) return;
+    var current = getCurrentCampaign();
+    if(!current){ toast('No active campaign — mark one Active on the Marketing Plan page first', true); return; }
+    var contacts = (p.contacts||[]).slice();
+    if(!contacts[idx]) return;
+    contacts[idx] = Object.assign({}, contacts[idx], { last_campaign_id: current.id, last_campaign_at: nowIso() });
+    await saveContacts(partnerId, contacts);
+    toast('Marked delivered for '+current.name); render();
+  }
+
+  async function setCampaignStatus(id, status){
+    if(status==='Active'){
+      var others = DATA.campaigns.filter(function(c){ return c.status==='Active' && c.id!==id; });
+      for(var i=0;i<others.length;i++){
+        await sbClient.from('campaigns').update({status:'Complete'}).eq('id', others[i].id);
+        others[i].status = 'Complete';
+      }
+    }
+    var res = await sbClient.from('campaigns').update({status:status}).eq('id', id).select().single();
+    if(res.error){ toast('Couldn’t update: '+res.error.message, true); return; }
+    var c = DATA.campaigns.filter(function(x){ return x.id===id; })[0];
+    if(c) Object.assign(c, res.data);
   }
 
   async function relocatePartner(id){
@@ -1143,9 +1177,14 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
   }
 
   function contactRowHtml(c, idx){
-    c = c || {name:'',title:'',phone:'',email:'',notes:''};
-    return '<div class="contact-row" data-contact-row>'+
-      '<div class="contact-row-head"><span class="n">Contact '+(idx+1)+'</span><button type="button" class="remove-contact-btn" data-remove-contact>Remove</button></div>'+
+    c = c || {name:'',title:'',phone:'',email:'',notes:'',is_key:false,last_campaign_id:'',last_campaign_at:''};
+    return '<div class="contact-row" data-contact-row data-c-last-campaign-id="'+esc(c.last_campaign_id||'')+'" data-c-last-campaign-at="'+esc(c.last_campaign_at||'')+'">'+
+      '<div class="contact-row-head"><span class="n">Contact '+(idx+1)+'</span>'+
+        '<div style="display:flex;align-items:center;gap:8px;">'+
+          '<button type="button" class="chip-toggle'+(c.is_key?' on':'')+'" data-c-key style="font-size:11px;padding:3px 10px;display:inline-flex;align-items:center;gap:4px;">'+ICONS.star+' Key contact</button>'+
+          '<button type="button" class="remove-contact-btn" data-remove-contact>Remove</button>'+
+        '</div>'+
+      '</div>'+
       '<div class="field-row"><div class="field"><label>Name</label><input data-c-name value="'+esc(c.name)+'"/></div><div class="field"><label>Title</label><input data-c-title value="'+esc(c.title)+'"/></div></div>'+
       '<div class="field-row" style="margin-top:8px;"><div class="field"><label>Phone</label><input data-c-phone value="'+esc(c.phone)+'"/></div><div class="field"><label>Email</label><input data-c-email value="'+esc(c.email)+'"/></div></div>'+
       '<div class="field" style="margin-top:8px;"><label>Notes</label><textarea data-c-notes rows="2" placeholder="e.g. prefers email, best time to visit, key decision maker…">'+esc(c.notes||'')+'</textarea></div>'+
@@ -1314,9 +1353,12 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
             title: row.querySelector('[data-c-title]').value.trim(),
             phone: row.querySelector('[data-c-phone]').value.trim(),
             email: row.querySelector('[data-c-email]').value.trim(),
-            notes: row.querySelector('[data-c-notes]').value.trim()
+            notes: row.querySelector('[data-c-notes]').value.trim(),
+            is_key: row.querySelector('[data-c-key]').classList.contains('on'),
+            last_campaign_id: row.getAttribute('data-c-last-campaign-id')||'',
+            last_campaign_at: row.getAttribute('data-c-last-campaign-at')||''
           };
-        }).filter(function(c){ return c.name || c.title || c.phone || c.email || c.notes; })
+        }).filter(function(c){ return c.name || c.title || c.phone || c.email || c.notes || c.is_key; })
       };
       if(!data.orgName){ toast('Organization name is required', true); return; }
       var btn = document.getElementById('save-btn'); btn.disabled = true;
@@ -1663,6 +1705,76 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
     };
   }
 
+  // ---------- Top Accounts: key contacts + campaign coverage ----------
+  // "Current campaign" is whichever row in the Marketing Plan's campaign tracker is marked
+  // Active (most recent by date if more than one somehow is). Reps mark their own key contacts
+  // manually — there's no auto-weighting — and "reached this campaign" is a manual checkbox per
+  // contact, since referral/admission outcomes live in the separate HIPAA system and don't sync here.
+
+  function getCurrentCampaign(){
+    var active = DATA.campaigns.filter(function(c){ return c.status==='Active'; });
+    if(!active.length) return null;
+    return active.slice().sort(function(a,b){ return (b.date||'')<(a.date||'')?-1:1; })[0];
+  }
+  function getPreviousCampaign(current){
+    if(!current || !current.date) return null;
+    var earlier = DATA.campaigns.filter(function(c){ return c.id!==current.id && c.date && c.date<current.date; });
+    if(!earlier.length) return null;
+    return earlier.slice().sort(function(a,b){ return (b.date||'')<(a.date||'')?-1:1; })[0];
+  }
+  function campaignWindow(camp){
+    if(!camp || !camp.date) return null;
+    var start = new Date(camp.date+'T00:00:00');
+    var end = new Date(start); end.setDate(start.getDate()+14);
+    return { start:start, end:end };
+  }
+  function contactLastTouch(p, label){
+    var calls = (p.activity||[]).filter(function(a){ return a.action==='call' && a.contacts && a.contacts.indexOf(label)>-1; });
+    if(!calls.length) return null;
+    var maxTs = calls[0].ts;
+    calls.forEach(function(c){ if(c.ts && c.ts>maxTs) maxTs = c.ts; });
+    return maxTs;
+  }
+  // Positive = days overdue for a touch with this specific person (not just the account).
+  // Falls back to the account's own visit-frequency cadence, or 30 days if none is set.
+  function contactStaleDays(p, label){
+    var freqDays = VISIT_FREQUENCY_DAYS[p.visit_frequency] || 30;
+    var last = contactLastTouch(p, label);
+    var baseline = last || p.added_at;
+    if(!baseline) return null;
+    var elapsed = Math.floor((Date.now() - new Date(baseline).getTime())/86400000);
+    return elapsed - freqDays;
+  }
+  function contactNeedsCampaign(c, currentCampaign){
+    if(!currentCampaign) return false;
+    return c.last_campaign_id !== currentCampaign.id;
+  }
+  function getKeyContactsForRep(repId){
+    var mine = DATA.partners.filter(function(p){ return partnerHasRep(p, repId); });
+    var out = [];
+    mine.forEach(function(p){
+      (p.contacts||[]).forEach(function(c, idx){
+        if(c.is_key) out.push({ partner:p, contact:c, idx:idx, label: contactLabel(c, idx) });
+      });
+    });
+    return out;
+  }
+  function referralsInWindow(p, win){
+    if(!win) return 0;
+    return (p.referrals||[]).filter(function(r){
+      var t = new Date(r.ts||r.date).getTime();
+      return t>=win.start.getTime() && t<win.end.getTime();
+    }).length;
+  }
+  // {current, previous} referral counts for this account across the active campaign's window
+  // vs. the one before it — null if there's no active campaign to anchor the comparison.
+  function accountReferralTrend(p){
+    var current = getCurrentCampaign();
+    if(!current) return null;
+    var prev = getPreviousCampaign(current);
+    return { current: referralsInWindow(p, campaignWindow(current)), previous: prev ? referralsInWindow(p, campaignWindow(prev)) : null };
+  }
+
   function renderMyDayView(){
     var myId = session && session.user.id;
     var canSwitch = canSeeAllReps();
@@ -1768,6 +1880,100 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
         '<p class="muted" style="font-size:12.5px;margin:-4px 0 12px;">Top accounts always get a spot, even if they\'re not yet due. The rest fills in with what\'s overdue or coming due, grouped so the stops are easy to drive in order.</p>'+
         '<div class="followup-list">'+rowsHtml+'</div></div>'+
       '</div>';
+  }
+
+  function contactBadges(p, item, currentCampaign){
+    var stale = contactStaleDays(p, item.label);
+    var needsCampaign = contactNeedsCampaign(item.contact, currentCampaign);
+    var out = '';
+    if(stale!==null && stale>0) out += '<span class="pill warn" style="margin-right:4px;">'+stale+'d since last touch</span>';
+    if(needsCampaign) out += '<span class="pill critical">Hasn\'t gotten this campaign</span>';
+    if(!out) out = '<span class="pill good">Up to date</span>';
+    return out;
+  }
+
+  function renderTopAccountsView(){
+    var myId = session && session.user.id;
+    var canSwitch = canSeeAllReps();
+    var viewingId = canSwitch && keyAccountsRepId ? keyAccountsRepId : myId;
+    var viewingTeammate = DATA.team.filter(function(t){ return t.id===viewingId; })[0];
+    var viewingSelf = viewingId===myId;
+    var currentCampaign = getCurrentCampaign();
+
+    var switcherHtml = '';
+    if(canSwitch){
+      var repOptions = DATA.team.map(function(t){ return '<option value="'+t.id+'"'+(viewingId===t.id?' selected':'')+'>'+esc(t.id===myId?(t.name+' (you)'):t.name)+'</option>'; }).join('');
+      switcherHtml = '<div class="table-toolbar" style="margin-bottom:12px;"><label class="muted" style="font-size:12.5px;">Viewing top accounts for</label><select id="keyaccounts-rep-select">'+repOptions+'</select></div>';
+    }
+
+    var campaignBanner = currentCampaign ?
+      '<div class="banner info">Current campaign: <strong>'+esc(currentCampaign.name)+'</strong>'+(currentCampaign.date?' · started '+fmtDate(currentCampaign.date):'')+'. Mark each key contact delivered as you hand out this campaign\'s flyer or giveaway.</div>' :
+      '<div class="banner info">No campaign is marked Active right now — go to Marketing Plan → Campaign tracker and mark one Active to track flyer/giveaway delivery here.</div>';
+
+    var topAccounts = getTopAccountsForRep(viewingId, 20);
+    var keyContacts = getKeyContactsForRep(viewingId);
+    var contactsByPartner = {};
+    keyContacts.forEach(function(kc){ (contactsByPartner[kc.partner.id] = contactsByPartner[kc.partner.id]||[]).push(kc); });
+
+    var accountsVisitedThisCampaign = currentCampaign ? topAccounts.filter(function(p){ return wasVisitedThisWeek(p, campaignWindow(currentCampaign)); }).length : null;
+    var contactsReached = currentCampaign ? keyContacts.filter(function(kc){ return !contactNeedsCampaign(kc.contact, currentCampaign); }).length : null;
+
+    var kpis = '<div class="grid kpi-row">'+
+      kpiCard('Top accounts covered', accountsVisitedThisCampaign===null?'—':(accountsVisitedThisCampaign+' of '+topAccounts.length), currentCampaign?'visited this campaign':'no active campaign', ICONS.route, (accountsVisitedThisCampaign!==null && topAccounts.length && accountsVisitedThisCampaign/topAccounts.length<0.6)?'var(--critical)':null)+
+      kpiCard('Key contacts reached', contactsReached===null?'—':(contactsReached+' of '+keyContacts.length), currentCampaign?'got this campaign\'s flyer/giveaway':'no active campaign', ICONS.star, (contactsReached!==null && keyContacts.length && contactsReached/keyContacts.length<0.6)?'var(--critical)':null)+
+      kpiCard('Key contacts marked', keyContacts.length, 'of a rough target of 40', ICONS.partners)+
+    '</div>';
+
+    if(!topAccounts.length){
+      return switcherHtml+campaignBanner+kpis+'<div class="grid panels"><div class="card" style="grid-column:1/-1;"><h3>No top accounts yet</h3><p class="empty-note">'+(viewingSelf?'Mark a few of your assigned partners Priority: High, or log some referrals, and your top 20 will build here.':'This rep has no assigned partners yet.')+'</p></div></div>';
+    }
+
+    var accountsHtml = topAccounts.map(function(p){
+      var health = accountHealthBadge(p);
+      var trend = accountReferralTrend(p);
+      var trendNote = trend ? ('This campaign: '+trend.current+' referral'+(trend.current===1?'':'s')+(trend.previous!==null?' (was '+trend.previous+' last campaign)':'')) : '';
+      var contactsHere = contactsByPartner[p.id]||[];
+      var contactRows = contactsHere.length ? contactsHere.map(function(kc){
+        return '<div class="followup-row" style="padding-left:14px;">'+
+          '<div><div class="followup-org" style="font-size:13px;">'+esc(kc.label)+'</div><div class="followup-when">'+contactBadges(p, kc, currentCampaign)+'</div></div>'+
+          '<div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">'+
+            '<button class="btn btn-sm btn-ghost" data-mark-delivered="'+p.id+'|'+kc.idx+'"'+(currentCampaign?'':' disabled title="No active campaign"')+'>Mark delivered</button>'+
+          '</div></div>';
+      }).join('') : '<p class="empty-note" style="padding-left:14px;">No key contacts marked for this account yet — open it and star a contact as a Key contact.</p>';
+
+      return '<div class="card" style="grid-column:1/-1;margin-bottom:10px;">'+
+        '<div class="followup-row" style="border:none;padding:0 0 6px;">'+
+          '<div><div class="followup-org">'+esc(p.org_name)+' '+health+'</div><div class="followup-when">'+esc(p.city||'')+(p.city && trendNote?' · ':'')+trendNote+'</div></div>'+
+          '<div style="display:flex;align-items:center;gap:8px;flex-shrink:0;">'+
+            '<button class="btn btn-sm" data-ka-call="'+p.id+'">Log call</button>'+
+            '<button class="btn btn-sm btn-ghost" data-ka-view="'+p.id+'">View</button>'+
+          '</div></div>'+
+        contactRows+
+      '</div>';
+    }).join('');
+
+    var teamRollup = '';
+    if(canSwitch){
+      var rows = DATA.team.map(function(t){
+        var theirTop = getTopAccountsForRep(t.id, 20);
+        var theirKeyContacts = getKeyContactsForRep(t.id);
+        var theirVisited = currentCampaign ? theirTop.filter(function(p){ return wasVisitedThisWeek(p, campaignWindow(currentCampaign)); }).length : null;
+        var theirReached = currentCampaign ? theirKeyContacts.filter(function(kc){ return !contactNeedsCampaign(kc.contact, currentCampaign); }).length : null;
+        var accPct = (currentCampaign && theirTop.length) ? Math.round(theirVisited/theirTop.length*100) : null;
+        var conPct = (currentCampaign && theirKeyContacts.length) ? Math.round(theirReached/theirKeyContacts.length*100) : null;
+        return '<div class="followup-row" data-ka-drill="'+t.id+'" style="cursor:pointer;">'+
+          '<div><div class="followup-org">'+esc(t.id===myId?(t.name+' (you)'):t.name)+'</div><div class="followup-when">'+theirTop.length+' top accounts · '+theirKeyContacts.length+' key contacts marked</div></div>'+
+          '<div style="display:flex;align-items:center;gap:14px;flex-shrink:0;">'+
+            '<span class="muted" style="font-size:12.5px;">'+(accPct===null?'—':accPct+'% accounts')+'</span>'+
+            '<span class="muted" style="font-size:12.5px;">'+(conPct===null?'—':conPct+'% contacts')+'</span>'+
+          '</div></div>';
+      }).join('');
+      teamRollup = '<div class="card" style="grid-column:1/-1;"><h3>Team coverage this campaign <span class="n">(click a rep to see their detail above)</span></h3><div class="followup-list">'+rows+'</div></div>';
+    }
+
+    return switcherHtml+campaignBanner+kpis+
+      '<div class="grid panels">'+accountsHtml+'</div>'+
+      (teamRollup ? '<div class="grid panels" style="margin-top:4px;">'+teamRollup+'</div>' : '');
   }
 
   function renderMapView(){
@@ -1931,7 +2137,8 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
   function renderMarketingView(){
     var mp = DATA.marketingPlan || DEFAULT_MARKETING_PLAN;
     var campRows = DATA.campaigns.length ? DATA.campaigns.map(function(c){
-      return '<tr><td class="org-cell">'+esc(c.name)+'</td><td>'+esc(c.channel)+'</td><td>'+esc(c.segment)+'</td><td><span class="pill '+(c.status==='Active'?'good':c.status==='Complete'?'neutral':'warn')+'">'+esc(c.status)+'</span></td><td>'+fmtDate(c.date)+'</td><td><button class="btn btn-sm btn-ghost" data-del-campaign="'+c.id+'">Remove</button></td></tr>';
+      var statusBtn = c.status==='Active' ? '<button class="btn btn-sm btn-ghost" data-camp-complete="'+c.id+'">Mark complete</button>' : '<button class="btn btn-sm" data-camp-active="'+c.id+'">Mark active</button>';
+      return '<tr><td class="org-cell">'+esc(c.name)+'</td><td>'+esc(c.channel)+'</td><td>'+esc(c.segment)+'</td><td><span class="pill '+(c.status==='Active'?'good':c.status==='Complete'?'neutral':'warn')+'">'+esc(c.status)+'</span></td><td>'+fmtDate(c.date)+'</td><td style="display:flex;gap:6px;">'+statusBtn+'<button class="btn btn-sm btn-ghost" data-del-campaign="'+c.id+'">Remove</button></td></tr>';
     }).join('') : '<tr><td colspan="6" class="empty-note">No campaigns yet.</td></tr>';
 
     return ''+
@@ -1988,6 +2195,7 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
       {key:'dashboard', label:'Dashboard', ico:ICONS.dashboard},
       {key:'myday', label:'My Day', ico:ICONS.myday},
       {key:'route', label:'Weekly Route', ico:ICONS.route},
+      {key:'keyaccounts', label:'Top Accounts', ico:ICONS.star},
       {key:'partners', label:'Referral Partners', ico:ICONS.partners},
       {key:'map', label:'Map', ico:ICONS.map},
       {key:'marketing', label:'Marketing Plan', ico:ICONS.marketing},
@@ -2002,11 +2210,12 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
       '<div class="nav">'+navHtml+'</div>'+
       '<div class="sync-dot">'+ICONS.sync+'<span>Synced live</span></div>';
 
-    var titleMap = {dashboard:'Dashboard', myday:'My Day', route:'Weekly Route', partners:'Referral Partners', map:'Map', marketing:'Marketing Plan', team:'Team & Settings'};
+    var titleMap = {dashboard:'Dashboard', myday:'My Day', route:'Weekly Route', keyaccounts:'Top Accounts', partners:'Referral Partners', map:'Map', marketing:'Marketing Plan', team:'Team & Settings'};
     var subMap = {
       dashboard:'Placita Group referral network at a glance',
       myday:'Your assigned partners — calls and follow-ups due today',
       route:'This week\'s suggested visiting order, built from priority, overdue status, and location',
+      keyaccounts:'Your top 20 accounts and key contacts, with campaign coverage',
       partners: DATA.partners.length+' referral partner'+(DATA.partners.length===1?'':'s')+' tracked',
       map:'Referral sources by location',
       marketing:'Strategy notes and campaign tracker',
@@ -2020,7 +2229,7 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
         '</div>'+
       '</div>'+
       '<div class="view active">'+
-        (currentView==='dashboard'?renderDashboard():currentView==='myday'?renderMyDayView():currentView==='route'?renderRouteView():currentView==='partners'?renderPartnersView():currentView==='map'?renderMapView():currentView==='marketing'?renderMarketingView():renderTeamView())+
+        (currentView==='dashboard'?renderDashboard():currentView==='myday'?renderMyDayView():currentView==='route'?renderRouteView():currentView==='keyaccounts'?renderTopAccountsView():currentView==='partners'?renderPartnersView():currentView==='map'?renderMapView():currentView==='marketing'?renderMarketingView():renderTeamView())+
       '</div>';
 
     wireEvents();
@@ -2057,6 +2266,22 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
       document.querySelectorAll('[data-route-call]').forEach(function(b){ b.addEventListener('click', function(){ openLogCallModal(b.getAttribute('data-route-call')); }); });
       var routeRepSelect = document.getElementById('route-rep-select');
       if(routeRepSelect) routeRepSelect.addEventListener('change', function(){ routeRepId = routeRepSelect.value || null; render(); });
+    }
+
+    if(currentView==='keyaccounts'){
+      document.querySelectorAll('[data-ka-view]').forEach(function(b){ b.addEventListener('click', function(){ openPartnerForm(b.getAttribute('data-ka-view')); }); });
+      document.querySelectorAll('[data-ka-call]').forEach(function(b){ b.addEventListener('click', function(){ openLogCallModal(b.getAttribute('data-ka-call')); }); });
+      document.querySelectorAll('[data-mark-delivered]').forEach(function(b){
+        b.addEventListener('click', function(){
+          var parts = b.getAttribute('data-mark-delivered').split('|');
+          markContactDelivered(parts[0], parseInt(parts[1], 10));
+        });
+      });
+      var kaRepSelect = document.getElementById('keyaccounts-rep-select');
+      if(kaRepSelect) kaRepSelect.addEventListener('change', function(){ keyAccountsRepId = kaRepSelect.value || null; render(); });
+      document.querySelectorAll('[data-ka-drill]').forEach(function(row){
+        row.addEventListener('click', function(){ keyAccountsRepId = row.getAttribute('data-ka-drill'); render(); window.scrollTo(0,0); });
+      });
     }
 
     if(currentView==='dashboard'){
@@ -2226,6 +2451,18 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
             if(res.error){ toast('Couldn’t remove: '+res.error.message, true); return; }
             DATA.campaigns = DATA.campaigns.filter(function(c){ return c.id!==id; });
           });
+        });
+      });
+      document.querySelectorAll('[data-camp-active]').forEach(function(b){
+        b.addEventListener('click', async function(){
+          await setCampaignStatus(b.getAttribute('data-camp-active'), 'Active');
+          toast('Campaign marked active'); render();
+        });
+      });
+      document.querySelectorAll('[data-camp-complete]').forEach(function(b){
+        b.addEventListener('click', async function(){
+          await setCampaignStatus(b.getAttribute('data-camp-complete'), 'Complete');
+          toast('Campaign marked complete'); render();
         });
       });
     }
