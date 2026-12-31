@@ -2240,7 +2240,8 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
     return ''+
       '<div class="grid panels">'+
         '<div class="card"><h3>'+ICONS.team+' Team</h3>'+teamRows+
-          '<div class="info-box" style="margin-top:14px;">New teammates are added by the owner in Supabase (Authentication, then Users, then Add user). They show up here once added. The owner can also promote a teammate or remove someone\'s access.</div>'+
+          (isOwner() ? '<button class="btn btn-primary" id="add-teammate-btn" style="margin-top:14px;">'+ICONS.plus+' Add teammate</button>' : '')+
+          '<div class="info-box" style="margin-top:14px;">Only the owner can add teammates, change their role, or remove their access.</div>'+
         '</div>'+
         '<div class="card"><h3>Your account</h3>'+
           '<div class="field"><label>Signed in as</label><div style="padding:9px 0;font-weight:600;">'+esc((session&&session.user&&session.user.email)||'')+'</div></div>'+
@@ -2252,6 +2253,55 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
         '</div>'+
       '</div>'+
       '<div class="card section-gap"><h3>Export</h3><p class="muted" style="font-size:12.5px;margin-top:0;">Download every referral partner as a CSV — useful for a working session with Claude on your marketing strategy, or to hand to a teammate.</p><button class="btn" id="export-csv-btn">Export partners as CSV</button></div>';
+  }
+
+  function starterPassword(){
+    var chars = 'abcdefghjkmnpqrstuvwxyzABCDEFGHJKMNPQRSTUVWXYZ23456789', out = '';
+    var bytes = crypto.getRandomValues(new Uint8Array(12));
+    for(var i=0;i<bytes.length;i++){ out += chars[bytes[i]%chars.length]; if(i===3||i===7) out += '-'; }
+    return out;
+  }
+  function openAddTeammateModal(){
+    openModal({
+      title:'Add teammate',
+      body:'<div class="field"><label for="at-name">Full name</label><input id="at-name" autocomplete="off" style="width:100%;"></div>'+
+        '<div class="field" style="margin-top:8px;"><label for="at-email">Work email</label><input id="at-email" type="email" autocomplete="off" style="width:100%;"></div>'+
+        '<div class="field" style="margin-top:8px;"><label for="at-pw">Starter password</label><input id="at-pw" autocomplete="off" value="'+starterPassword()+'" style="width:100%;font-family:var(--font-mono);"></div>'+
+        '<p class="muted" style="font-size:12.5px;margin:8px 0 0;">They join as a rep. You can make them a manager afterward.</p>'+
+        '<div class="auth-error" id="at-error" role="alert" style="margin:12px 0 0;"></div>',
+      actions:[ {label:'Cancel', onClick:closeModal}, {label:'Add teammate', primary:true, onClick:submitTeammate} ]
+    });
+    document.getElementById('at-name').focus();
+  }
+  var addingTeammate = false;
+  async function submitTeammate(){
+    if(addingTeammate) return;
+    var name = document.getElementById('at-name').value.trim(), email = document.getElementById('at-email').value.trim(), pw = document.getElementById('at-pw').value;
+    var err = document.getElementById('at-error');
+    function fail(m){ err.textContent = m; err.classList.add('show'); }
+    err.classList.remove('show');
+    if(!name){ fail('Enter their name.'); return; }
+    if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)){ fail('Enter a valid email address.'); return; }
+    if(pw.length<8){ fail('The starter password needs at least 8 characters.'); return; }
+    addingTeammate = true; toast('Adding '+name+'…');
+    var res;
+    try{ res = await sbClient.functions.invoke('add-teammate', { body:{ name:name, email:email, password:pw } }); }
+    catch(e){ res = { error:e }; }
+    addingTeammate = false;
+    if(res.error){ fail('The add-teammate code in Supabase didn’t answer. Check that it’s set up there, is named exactly add-teammate, and that you’re online. No one was added as far as this app can tell; check the team list before trying again.'); return; }
+    if(!res.data || res.data.error){ fail((res.data && res.data.error) || 'Something went wrong. Check the team list before trying again.'); return; }
+    closeModal();
+    try{ await loadAll(); }catch(e){}
+    render();
+    var link = location.origin + location.pathname;
+    openModal({
+      title:name+' is added',
+      body:(res.data.warning ? '<div class="auth-error show">'+esc(res.data.warning)+'</div>' : '')+
+        '<p style="margin:0 0 10px;font-size:13.5px;">Give them these sign-in details now. The starter password won’t be shown again.</p>'+
+        '<div class="info-box" style="user-select:all;overflow-wrap:anywhere;">'+esc(link)+'<br>Email: '+esc(email)+'<br>Password: '+esc(pw)+'</div>'+
+        '<p class="muted" style="font-size:12.5px;margin:10px 0 0;">Ask them to change it under Team &amp; Settings the first time they sign in.</p>',
+      actions:[ {label:'Done', primary:true, onClick:closeModal} ]
+    });
   }
 
   function openEditCampaignModal(c){
@@ -2625,6 +2675,8 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
     }
 
     if(currentView==='team'){
+      var addTeammateBtn = document.getElementById('add-teammate-btn');
+      if(addTeammateBtn) addTeammateBtn.addEventListener('click', openAddTeammateModal);
       var changePwBtn = document.getElementById('change-pw-btn');
       if(changePwBtn) changePwBtn.addEventListener('click', async function(){
         var a = document.getElementById('new-pw').value, b = document.getElementById('new-pw2').value;
