@@ -502,16 +502,12 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
     var html = ''+
       '<div id="auth-screen"><div class="auth-card">'+
         '<div class="auth-brand"><div class="mark">P</div><div class="names"><div class="org">Placita Group</div><div class="sub">Partner CRM</div></div></div>'+
-        '<div class="auth-tabs">'+
-          '<button class="auth-tab'+(authMode==='signin'?' on':'')+'" data-mode="signin">Sign in</button>'+
-          '<button class="auth-tab'+(authMode==='signup'?' on':'')+'" data-mode="signup">Create account</button>'+
-        '</div>'+
         '<div class="auth-error'+(err?' show':'')+'" id="auth-error">'+esc(err||'')+'</div>'+
         (authMode==='signup' ? '<div class="auth-field"><label>Your name</label><input id="auth-name" placeholder="Full name" autocomplete="name"></div>' : '')+
         '<div class="auth-field"><label>Email</label><input id="auth-email" type="email" placeholder="you@example.com" autocomplete="email"></div>'+
         '<div class="auth-field"><label>Password</label><input id="auth-pw" type="password" placeholder="••••••••" autocomplete="'+(authMode==='signup'?'new-password':'current-password')+'"></div>'+
         '<button class="btn btn-primary auth-submit" id="auth-submit">'+(authMode==='signin'?'Sign in':'Create account')+'</button>'+
-        '<div class="auth-note">'+(authMode==='signin' ? 'New to this team? Switch to "Create account" — the first person to sign up becomes the owner.' : 'Already have an account? Switch to "Sign in."')+'</div>'+
+        '<div class="auth-note">Need an account? Ask your Placita CRM owner to add you.</div>'+
       '</div></div>';
     document.getElementById('auth-root').innerHTML = html;
     document.querySelectorAll('.auth-tab').forEach(function(b){ b.addEventListener('click', function(){ authMode = b.getAttribute('data-mode'); renderAuth(); }); });
@@ -2244,11 +2240,15 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
     return ''+
       '<div class="grid panels">'+
         '<div class="card"><h3>'+ICONS.team+' Team</h3>'+teamRows+
-          '<div class="info-box" style="margin-top:14px;">Share this app\'s link with a teammate — when they create an account, they show up here automatically. The owner can promote another teammate to owner, or remove someone\'s access.</div>'+
+          '<div class="info-box" style="margin-top:14px;">New teammates are added by the owner in Supabase (Authentication, then Users, then Add user). They show up here once added. The owner can also promote a teammate or remove someone\'s access.</div>'+
         '</div>'+
         '<div class="card"><h3>Your account</h3>'+
           '<div class="field"><label>Signed in as</label><div style="padding:9px 0;font-weight:600;">'+esc((session&&session.user&&session.user.email)||'')+'</div></div>'+
           '<div class="info-box">Real accounts, real passwords — Supabase Auth handles sign-in, so there\'s nothing shared or guessable here. Only the owner ('+esc(ownerName())+') can delete referral partners or remove teammates.</div>'+
+          '<div class="divider"></div>'+
+          '<div class="field"><label for="new-pw">New password</label><input id="new-pw" type="password" autocomplete="new-password" style="width:100%;"></div>'+
+          '<div class="field" style="margin-top:8px;"><label for="new-pw2">Type it again</label><input id="new-pw2" type="password" autocomplete="new-password" style="width:100%;"></div>'+
+          '<button class="btn" id="change-pw-btn" style="margin-top:10px;">Change my password</button>'+
         '</div>'+
       '</div>'+
       '<div class="card section-gap"><h3>Export</h3><p class="muted" style="font-size:12.5px;margin-top:0;">Download every referral partner as a CSV — useful for a working session with Claude on your marketing strategy, or to hand to a teammate.</p><button class="btn" id="export-csv-btn">Export partners as CSV</button></div>';
@@ -2625,6 +2625,18 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
     }
 
     if(currentView==='team'){
+      var changePwBtn = document.getElementById('change-pw-btn');
+      if(changePwBtn) changePwBtn.addEventListener('click', async function(){
+        var a = document.getElementById('new-pw').value, b = document.getElementById('new-pw2').value;
+        if(a.length<8){ toast('Use at least 8 characters.', true); return; }
+        if(a!==b){ toast('The two passwords don’t match.', true); return; }
+        changePwBtn.disabled = true;
+        var res = await sbClient.auth.updateUser({ password:a });
+        changePwBtn.disabled = false;
+        if(res.error){ toast('Couldn’t change password: '+res.error.message, true); return; }
+        ['new-pw','new-pw2'].forEach(function(id){ var el = document.getElementById(id); if(el) el.value = ''; });
+        toast('Password changed');
+      });
       document.querySelectorAll('[data-remove-team]').forEach(function(b){
         b.addEventListener('click', function(){
           var id = b.getAttribute('data-remove-team');
