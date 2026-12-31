@@ -195,11 +195,14 @@
 
   .scrim{position:fixed; inset:0; background:rgba(20,18,14,0.42); z-index:40; display:none;}
   .scrim.open{display:block;}
-  .slideover{position:fixed; top:0; right:0; bottom:0; width:min(460px,100vw); background:var(--surface); border-left:1px solid var(--line); box-shadow:var(--shadow-md); z-index:41; transform:translateX(100%); transition:transform .18s ease; display:flex; flex-direction:column;}
+  .slideover{position:fixed; top:0; right:0; bottom:0; width:100vw; background:var(--surface); border-left:1px solid var(--line); box-shadow:var(--shadow-md); z-index:41; transform:translateX(100%); transition:transform .18s ease; display:flex; flex-direction:column;}
   .slideover.open{transform:translateX(0);}
-  .so-head{display:flex; align-items:flex-start; justify-content:space-between; gap:10px; padding:18px 20px; border-bottom:1px solid var(--line);}
-  .so-body{padding:18px 20px; overflow-y:auto; flex:1;}
-  .so-foot{padding:14px 20px; border-top:1px solid var(--line); display:flex; justify-content:space-between; gap:10px;}
+  .so-head{display:flex; justify-content:center; padding:18px 20px; border-bottom:1px solid var(--line);}
+  .so-head-inner{display:flex; align-items:flex-start; justify-content:space-between; gap:10px; max-width:720px; width:100%;}
+  .so-body{padding:18px 20px; overflow-y:auto; flex:1; display:flex; flex-direction:column; align-items:center;}
+  .so-body>*{max-width:720px; width:100%;}
+  .so-foot{padding:14px 20px; border-top:1px solid var(--line); display:flex; justify-content:center;}
+  .so-foot-inner{display:flex; justify-content:space-between; gap:10px; max-width:720px; width:100%;}
   .field{margin-bottom:14px;}
   .field label{display:block; font-size:11px; font-weight:700; text-transform:uppercase; letter-spacing:0.05em; color:var(--ink-faint); margin-bottom:5px;}
   .field input,.field select,.field textarea{width:100%;}
@@ -697,6 +700,22 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
     toast('Marked delivered for '+current.name); render();
   }
 
+  // Used by the Log Call popup's campaign picker: marks whichever contacts were selected as
+  // having received the campaign the rep chose (not necessarily the auto-detected "current" one,
+  // since a rep may log a slightly late or early share).
+  async function markContactsCampaignShared(partnerId, contactLabels, campaignId){
+    var p = getPartner(partnerId); if(!p || !contactLabels || !contactLabels.length) return;
+    var contacts = (p.contacts||[]).slice();
+    var changed = false;
+    contacts.forEach(function(c, i){
+      if(contactLabels.indexOf(contactLabel(c,i))>-1){
+        contacts[i] = Object.assign({}, c, { last_campaign_id: campaignId, last_campaign_at: nowIso() });
+        changed = true;
+      }
+    });
+    if(changed) await saveContacts(partnerId, contacts);
+  }
+
   async function relocatePartner(id){
     var p = getPartner(id); if(!p) return;
     toast('Looking up location…');
@@ -789,18 +808,29 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
   }
   function ownerName(){ var o = DATA.team.find(function(t){ return t.role==='owner'; }); return o ? o.name : 'the owner'; }
 
+  // Modals can stack (e.g. the campaign picker opening on top of the Log Call popup), so each
+  // gets its own id and closeModal() always closes the topmost one — the one most recently opened.
+  var modalStack = [];
+  var modalIdCounter = 0;
   function openModal(cfg){
     var root = document.getElementById('overlay-root');
+    var id = 'modal-backdrop-'+(++modalIdCounter);
     var actionsHtml = cfg.actions.map(function(a,i){
       var cls = 'btn btn-sm' + (a.primary?(a.danger?' btn-danger':' btn-primary'):'');
       return '<button class="'+cls+'" data-modal-action="'+i+'">'+esc(a.label)+'</button>';
     }).join('');
-    root.insertAdjacentHTML('beforeend','<div class="modal-backdrop" id="modal-backdrop"><div class="modal-card'+(cfg.wide?' modal-card-wide':'')+'"><h3>'+esc(cfg.title)+'</h3><div class="modal-body-scroll">'+cfg.body+'</div><div class="modal-actions" style="display:flex;gap:8px;justify-content:flex-end;margin-top:16px;">'+actionsHtml+'</div></div></div>');
-    document.getElementById('modal-backdrop').querySelectorAll('[data-modal-action]').forEach(function(btn){
+    root.insertAdjacentHTML('beforeend','<div class="modal-backdrop" id="'+id+'"><div class="modal-card'+(cfg.wide?' modal-card-wide':'')+'"><h3>'+esc(cfg.title)+'</h3><div class="modal-body-scroll">'+cfg.body+'</div><div class="modal-actions" style="display:flex;gap:8px;justify-content:flex-end;margin-top:16px;">'+actionsHtml+'</div></div></div>');
+    modalStack.push(id);
+    document.getElementById(id).querySelectorAll('[data-modal-action]').forEach(function(btn){
       btn.addEventListener('click', function(){ cfg.actions[+btn.getAttribute('data-modal-action')].onClick(); });
     });
   }
-  function closeModal(){ var b = document.getElementById('modal-backdrop'); if(b) b.remove(); }
+  function closeModal(){
+    var id = modalStack.pop();
+    if(id){ var el = document.getElementById(id); if(el) el.remove(); return; }
+    // Fallback in case something calls closeModal() with nothing tracked on the stack.
+    var b = document.querySelector('.modal-backdrop'); if(b) b.remove();
+  }
 
   function contactLabel(c, idx){ return c.name || c.title || c.phone || ('Contact '+(idx+1)); }
 
@@ -813,6 +843,7 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
 
   function openLogCallModal(partnerId, prefillText){
     var p = getPartner(partnerId); if(!p) return;
+    var selectedCampaignForShare = null;
 
     function contactsBlockHtml(){
       var contacts = p.contacts||[];
@@ -836,7 +867,9 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
         '<div class="field-row"><div class="field"><label>Name</label><input id="call-new-contact-name"/></div><div class="field"><label>Title</label><input id="call-new-contact-title"/></div></div>'+
         '<div style="display:flex;gap:8px;"><button type="button" class="btn btn-sm btn-primary" id="call-save-contact-btn">Save contact</button><button type="button" class="btn btn-sm btn-ghost" id="call-cancel-contact-btn">Cancel</button></div>'+
       '</div>'+
-      '<div class="field" style="margin-top:14px;"><label>Invited them to learn about…</label><textarea id="call-modal-note" rows="3" placeholder="What was discussed…">'+esc(prefillText||'')+'</textarea></div>'+
+      '<div class="field" style="margin-top:14px;"><label>Invited them to learn about…</label><textarea id="call-modal-note" rows="3" placeholder="What was discussed…">'+esc(prefillText||'')+'</textarea>'+
+        '<div style="margin-top:6px;display:flex;align-items:center;gap:10px;flex-wrap:wrap;"><button type="button" class="btn btn-sm btn-ghost" id="call-pick-campaign-btn">'+ICONS.plus+' This week\'s campaign</button><span id="call-picked-campaign-label" class="muted" style="font-size:12.5px;"></span></div>'+
+      '</div>'+
       '<div class="field"><label>Next steps — how will you follow up?</label><textarea id="call-modal-next-steps" rows="2" placeholder="e.g. send a flyer, schedule a lunch-and-learn…"></textarea></div>'+
       '<div class="divider"></div>'+
       '<div class="field-row"><div class="field"><label>Book a meeting — follow-up due</label><input type="date" id="call-modal-followup-date" value="'+esc(p.next_follow_up||'')+'"/></div><div class="field"><label>Time <span class="muted" style="font-weight:400;text-transform:none;letter-spacing:0;">(optional)</span></label><input type="time" id="call-modal-followup-time" value="'+esc(p.next_follow_up_time||'')+'"/></div></div>'+
@@ -859,6 +892,7 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
           closeModal();
           await logCall(partnerId, note, selected, {ts:ts, next_steps:nextSteps});
           if(followDate){ await setFollowUp(partnerId, followDate, followTime); }
+          if(selectedCampaignForShare && selected.length){ await markContactsCampaignShared(partnerId, selected, selectedCampaignForShare.id); }
           if(addGcal && followDate){
             var link = googleCalendarLink('Follow up — '+p.org_name, nextSteps||note||'', followDate, followTime);
             if(link) window.open(link, '_blank');
@@ -870,6 +904,17 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
     });
 
     wireContactChips();
+    document.getElementById('call-pick-campaign-btn').addEventListener('click', function(){
+      openCampaignPickerModal(function(c){
+        selectedCampaignForShare = c;
+        var noteEl = document.getElementById('call-modal-note');
+        var tagline = campaignDisplayTagline(c);
+        var line = c.name + (tagline ? ' — \u201c'+tagline+'\u201d' : '');
+        noteEl.value = noteEl.value.trim() ? (noteEl.value.replace(/\s+$/,'') + '\n' + line) : line;
+        var label = document.getElementById('call-picked-campaign-label');
+        if(label) label.textContent = 'Selected: '+c.name+' — will mark it delivered for whoever you check above';
+      });
+    });
     document.getElementById('call-add-contact-btn').addEventListener('click', function(){
       document.getElementById('call-new-contact-row').style.display = '';
       document.getElementById('call-add-contact-btn').style.display = 'none';
@@ -907,6 +952,42 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
     });
     out.sort(function(x,y){ return new Date(y.ts)-new Date(x.ts); });
     return out;
+  }
+
+  // Lets a rep pick which campaign they shared, from the Log Call popup — the current
+  // (date-active) one is listed first, but any campaign can be picked in case they're a little
+  // early or catching up on a past one.
+  function openCampaignPickerModal(onPick){
+    var current = getCurrentCampaign();
+    var list = (DATA.campaigns||[]).slice().sort(function(a,b){
+      var aCur = !!(current && a.id===current.id), bCur = !!(current && b.id===current.id);
+      if(aCur && !bCur) return -1;
+      if(bCur && !aCur) return 1;
+      return (a.date||'') < (b.date||'') ? 1 : -1;
+    });
+    var rowsHtml = list.length ? list.map(function(c){
+      var status = campaignStatusInfo(c);
+      var tagline = campaignDisplayTagline(c);
+      return '<div class="followup-row" data-pick-campaign="'+esc(c.id)+'" style="cursor:pointer;">'+
+        '<div><div class="followup-org">'+esc(c.name)+' <span class="pill '+status.cls+'" style="margin-left:4px;">'+esc(status.label)+'</span></div>'+
+        '<div class="followup-when">'+fmtDate(c.date)+(tagline?' · \u201c'+esc(tagline)+'\u201d':'')+'</div></div>'+
+      '</div>';
+    }).join('') : '<p class="empty-note">No campaigns scheduled yet — add one on the Marketing Plan page.</p>';
+
+    openModal({
+      title: 'Which campaign did you share?',
+      wide: true,
+      body: rowsHtml,
+      actions: [{label:'Cancel', onClick:closeModal}]
+    });
+    document.querySelectorAll('[data-pick-campaign]').forEach(function(row){
+      row.addEventListener('click', function(){
+        var id = row.getAttribute('data-pick-campaign');
+        var c = list.find(function(x){ return x.id===id; });
+        closeModal();
+        if(c) onPick(c);
+      });
+    });
   }
 
   function openPartnerPickerModal(onPick, title){
@@ -1236,8 +1317,18 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
     }).join('') : '<p class="empty-note">No referrals logged yet.</p>');
 
     var html = ''+
-      '<div class="so-head"><div><h3>'+(isNew?'Add referral partner':'Edit partner')+'</h3>'+(isNew?'':'<div class="meta muted" style="font-size:12px;margin-top:3px;">Added by '+esc(d.added_by_name)+' · '+fmtDate(d.added_at)+'</div>')+'</div><button class="btn-ghost btn" id="so-close">'+ICONS.x+'</button></div>'+
+      '<div class="so-head"><div class="so-head-inner"><div><h3>'+(isNew?'Add referral partner':'Edit partner')+'</h3>'+(isNew?'':'<div class="meta muted" style="font-size:12px;margin-top:3px;">Added by '+esc(d.added_by_name)+' · '+fmtDate(d.added_at)+'</div>')+'</div><button class="btn-ghost btn" id="so-close">'+ICONS.x+'</button></div></div>'+
       '<div class="so-body">'+
+        (isNew ? '' :
+          '<div class="field" style="margin-bottom:18px;padding:14px;border:1px solid var(--line);border-radius:10px;background:var(--surface-2);">'+
+            '<label>Log a call or note</label>'+
+            '<textarea id="f-note" rows="2" placeholder="Optional details…"></textarea>'+
+            '<div style="margin-top:8px;display:flex;gap:8px;">'+
+              '<button class="btn btn-primary" id="log-call-btn" style="flex:1;">Log call</button>'+
+              '<button class="btn btn-sm btn-ghost" id="add-note-btn">Add note</button>'+
+            '</div>'+
+          '</div>'
+        )+
         '<div class="field"><label>Organization name</label><input id="f-orgName" value="'+esc(d.org_name)+'" placeholder="e.g. Sonora Valley Hospital"/></div>'+
         '<div class="field-row">'+
           '<div class="field"><label>Type</label><select id="f-type">'+typeOptions+'</select></div>'+
@@ -1262,8 +1353,6 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
         '<button type="button" class="btn add-contact-btn" id="add-contact-btn">'+ICONS.plus+' Add another contact</button>'+
         (isNew ? '' :
           '<div class="divider"></div>'+
-          '<div class="field"><label>Add a note or log a call</label><textarea id="f-note" rows="2" placeholder="Optional details…"></textarea><div style="margin-top:6px;display:flex;gap:8px;"><button class="btn btn-sm" id="add-note-btn">Add note</button><button class="btn btn-sm" id="log-call-btn">Log call</button></div></div>'+
-          '<div class="divider"></div>'+
           '<h4 style="font-size:12px;text-transform:uppercase;letter-spacing:0.06em;color:var(--ink-faint);margin-bottom:4px;">Referrals</h4>'+
           referralsHtml+
           '<div class="field-row" style="margin-top:10px;align-items:end;">'+
@@ -1278,10 +1367,10 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
           activityHtml
         )+
       '</div>'+
-      '<div class="so-foot">'+
+      '<div class="so-foot"><div class="so-foot-inner">'+
         (isNew ? '<span></span>' : '<button class="btn btn-danger btn-sm" id="delete-btn">Delete partner</button>')+
         '<button class="btn btn-primary" id="save-btn">'+(isNew?'Add partner':'Save changes')+'</button>'+
-      '</div>';
+      '</div></div>';
 
     document.getElementById('slideover').innerHTML = html;
     document.getElementById('so-close').addEventListener('click', closeSlideOver);
@@ -2212,17 +2301,18 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
     });
   }
 
+  function campaignDisplayTagline(c){
+    var ls = (c.lead_service||'').toLowerCase();
+    if(ls.indexOf('hospice')>-1 && ls.indexOf('all')===-1) return c.tagline_hospice;
+    if((ls.indexOf('in-home')>-1 || ls.indexOf('in home')>-1) && ls.indexOf('all')===-1) return c.tagline_inhome;
+    if(ls.indexOf('mobile')>-1 && ls.indexOf('all')===-1) return c.tagline_mobile;
+    return c.selling_point || c.tagline || c.tagline_hospice || c.tagline_inhome || c.tagline_mobile;
+  }
+
   function renderMarketingView(){
     var mp = DATA.marketingPlan || DEFAULT_MARKETING_PLAN;
     var year = marketingPlanYear || defaultCampaignYear();
 
-    function campaignDisplayTagline(c){
-      var ls = (c.lead_service||'').toLowerCase();
-      if(ls.indexOf('hospice')>-1 && ls.indexOf('all')===-1) return c.tagline_hospice;
-      if((ls.indexOf('in-home')>-1 || ls.indexOf('in home')>-1) && ls.indexOf('all')===-1) return c.tagline_inhome;
-      if(ls.indexOf('mobile')>-1 && ls.indexOf('all')===-1) return c.tagline_mobile;
-      return c.selling_point || c.tagline || c.tagline_hospice || c.tagline_inhome || c.tagline_mobile;
-    }
     function campaignCardHtml(c){
       var status = campaignStatusInfo(c);
       var displayTagline = campaignDisplayTagline(c);
