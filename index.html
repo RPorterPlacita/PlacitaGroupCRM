@@ -14,7 +14,7 @@
     --accent:#236EB2; --accent-ink:#FFFFFF; --accent-soft:#DCEAF8;
     --good:#3F8F5C; --good-soft:#DCEEE1; --warn:#C98A2E; --warn-soft:#F5E6C8;
     --critical:#B0392E; --critical-soft:#F5DCD8; --neutral:#726C85; --neutral-soft:#E7E4EE;
-    --cat-1:#C1622A; --cat-2:#2A6FB0; --cat-3:#2F7A4F; --cat-4:#A9760F; --cat-5:#8B3E7A; --cat-6:#0A9494; --cat-7:#6F60B2; --cat-8:#B0434F;
+    --cat-1:#C1622A; --cat-2:#2A6FB0; --cat-3:#2F7A4F; --cat-4:#A9760F; --cat-5:#8B3E7A; --cat-6:#0A9494; --cat-7:#6F60B2; --cat-8:#B0434F; --cat-9:#5C7A8A;
     --stage-1:#7FACDC; --stage-2:#5F97CC; --stage-3:#3B82C8; --stage-4:#236EB2; --stage-5:#726C85;
     --font-display:'Libre Franklin',system-ui,sans-serif;
     --font-body:'IBM Plex Sans',system-ui,sans-serif;
@@ -354,6 +354,7 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
     {key:'hospice',    label:'Hospice',                    color:'var(--cat-5)'},
     {key:'homehealth', label:'Home Health',                color:'var(--cat-6)'},
     {key:'assisted',   label:'Assisted / Senior Living',   color:'var(--cat-7)'},
+    {key:'grouphome',  label:'Group Home',                 color:'var(--cat-9)'},
     {key:'other',      label:'Professional & Community',   color:'var(--cat-8)'}
   ];
   var SERVICE_LINES = ['Home Care','Hospice','Mobile Primary Care','Transitional Care','Complex Chronic Care Management'];
@@ -2061,7 +2062,7 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
 
       return '<div class="card" style="grid-column:1/-1;margin-bottom:10px;">'+
         '<div class="followup-row" style="border:none;padding:0 0 6px;">'+
-          '<div><div class="followup-org">'+esc(p.org_name)+' '+health+'</div><div class="followup-when">'+esc(p.city||'')+(p.city && trendNote?' · ':'')+trendNote+'</div></div>'+
+          '<div><div class="followup-org" data-ka-view="'+p.id+'" style="cursor:pointer;">'+esc(p.org_name)+' '+health+'</div><div class="followup-when">'+esc(p.city||'')+(p.city && trendNote?' · ':'')+trendNote+'</div></div>'+
           '<div style="display:flex;align-items:center;gap:8px;flex-shrink:0;">'+
             '<button class="btn btn-sm" data-ka-call="'+p.id+'">Log call</button>'+
             '<button class="btn btn-sm btn-ghost" data-ka-view="'+p.id+'">View</button>'+
