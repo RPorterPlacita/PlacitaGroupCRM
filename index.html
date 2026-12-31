@@ -333,6 +333,7 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
     logout:'<svg class="icon" viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/></svg>',
     chevronDown:'<svg class="icon" viewBox="0 0 24 24" style="width:13px;height:13px;"><path d="m6 9 6 6 6-6"/></svg>',
     sync:'<svg class="icon" viewBox="0 0 24 24" style="width:12px;height:12px;"><path d="M3 12a9 9 0 0 1 15-6.7L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-15 6.7L3 16"/><path d="M3 21v-5h5"/></svg>',
+    mail:'<svg class="icon" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3.5 7 8.5 6 8.5-6"/></svg>',
     star:'<svg class="icon" viewBox="0 0 24 24"><path d="M12 3.3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17.2l-5.4 2.9 1-6.1-4.4-4.3 6.1-.9L12 3.3Z"/></svg>'
   };
 
@@ -2394,7 +2395,26 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
     URL.revokeObjectURL(url);
   }
 
+  /* ---- Inquiry Email: the email template lives in its own file, inquiry-email.html ---- */
+  function renderEmailToolView(){
+    return '<iframe id="email-tool-frame" data-user="'+esc(profile.id)+'" src="inquiry-email.html" title="Inquiry email template" allow="clipboard-write" style="display:block;width:100%;height:calc(100vh - 130px);min-height:560px;border:1px solid var(--line);border-radius:var(--radius);background:#EEF3FC;"></iframe>';
+  }
+  function wireEmailTool(){
+    var f = document.getElementById('email-tool-frame');
+    if(!f) return;
+    f.addEventListener('load', function(){
+      var w = null;
+      try{ w = f.contentWindow; if(typeof w.placitaSetRep!=='function') w = null; }catch(e){ w = null; }
+      if(!w){ f.outerHTML = '<div class="card">The email template file is missing. Upload <strong>inquiry-email.html</strong> to the same place as this app, then reload the page.</div>'; return; }
+      w.placitaSetRep(profile ? profile.name : '');
+    });
+  }
+
   function render(){
+    // Teammates' changes refresh the app live. Leave the email tool alone when that happens, so a half-written email isn't lost.
+    var openEmailTool = document.getElementById('email-tool-frame');
+    if(currentView==='emailtool' && openEmailTool && profile && openEmailTool.getAttribute('data-user')===String(profile.id)) return;
+
     var navItems = [
       {key:'dashboard', label:'Dashboard', ico:ICONS.dashboard},
       {key:'myday', label:'My Day', ico:ICONS.myday},
@@ -2403,6 +2423,7 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
       {key:'partners', label:'Referral Partners', ico:ICONS.partners},
       {key:'map', label:'Map', ico:ICONS.map},
       {key:'marketing', label:'Marketing Plan', ico:ICONS.marketing},
+      {key:'emailtool', label:'Inquiry Email', ico:ICONS.mail},
       {key:'team', label:'Team & Settings', ico:ICONS.team}
     ];
     var navHtml = navItems.map(function(n){
@@ -2414,7 +2435,7 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
       '<div class="nav">'+navHtml+'</div>'+
       '<div class="sync-dot">'+ICONS.sync+'<span>Synced live</span></div>';
 
-    var titleMap = {dashboard:'Dashboard', myday:'My Day', route:'Weekly Route', keyaccounts:'Top Accounts', partners:'Referral Partners', map:'Map', marketing:'Marketing Plan', team:'Team & Settings'};
+    var titleMap = {dashboard:'Dashboard', myday:'My Day', route:'Weekly Route', keyaccounts:'Top Accounts', partners:'Referral Partners', map:'Map', marketing:'Marketing Plan', emailtool:'Inquiry Email', team:'Team & Settings'};
     var subMap = {
       dashboard:'Placita Group referral network at a glance',
       myday:'Your assigned partners — calls and follow-ups due today',
@@ -2423,6 +2444,7 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
       partners: DATA.partners.length+' referral partner'+(DATA.partners.length===1?'':'s')+' tracked',
       map:'Referral sources by location',
       marketing:'Strategy notes and campaign tracker',
+      emailtool:'Send a branded follow-up to someone who called about in-home care',
       team:'Roster, permissions, and export'
     };
 
@@ -2433,12 +2455,13 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
         '</div>'+
       '</div>'+
       '<div class="view active">'+
-        (currentView==='dashboard'?renderDashboard():currentView==='myday'?renderMyDayView():currentView==='route'?renderRouteView():currentView==='keyaccounts'?renderTopAccountsView():currentView==='partners'?renderPartnersView():currentView==='map'?renderMapView():currentView==='marketing'?renderMarketingView():renderTeamView())+
+        (currentView==='dashboard'?renderDashboard():currentView==='myday'?renderMyDayView():currentView==='route'?renderRouteView():currentView==='keyaccounts'?renderTopAccountsView():currentView==='partners'?renderPartnersView():currentView==='map'?renderMapView():currentView==='marketing'?renderMarketingView():currentView==='emailtool'?renderEmailToolView():renderTeamView())+
       '</div>';
 
     wireEvents();
     if(leafletMap){ try{ leafletMap.remove(); }catch(e){} leafletMap = null; }
     if(currentView==='map'){ initMapView(); }
+    if(currentView==='emailtool'){ wireEmailTool(); }
     if(slideOverOpen){
       renderSlideOver();
       document.getElementById('scrim').classList.add('open');
